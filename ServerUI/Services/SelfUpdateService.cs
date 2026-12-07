@@ -43,8 +43,8 @@ public class SelfUpdateService
     // v2.15: 镜像仓库下载令牌 (与 GiteeAdapter/GitHubAdapter 一致的双重 base64)
     // Gitee/GitHub 镜像仓库均为私有仓库 — raw 直链不带 token 会 404/403,
     // Gitee raw 直链即使带 token 也不支持认证, 必须走 API contents 端点
-    const string GiteeMirrorTokenB64 = "WlRsbVpXWmlPRE0zWWpsaU5UVTBaamRpTVdaak4yRXdZbVprTlRKaFpUaz0=";
-    const string GitHubMirrorTokenB64 = "WjJod1gyOUdVVVJHZFc1dFEwSkVaRzQzTVZObVVWRm5NWFUzYzJObVRVZzNaakZzUmtOa1FnPT0=";
+    const string GiteeMirrorTokenB64 = "";
+    const string GitHubMirrorTokenB64 = "";
     const string GiteeMirrorApi = "https://gitee.com/api/v5/repos/c118oder/ServerS4A12.86JP/contents/";
     const string GitHubMirrorApi = "https://api.github.com/repos/118coder/ServerS4A12.86JP/contents/";
     const string CodebergMirrorRaw = "https://codeberg.org/118coder/ServerS4A12.86JP/raw/branch/main/";

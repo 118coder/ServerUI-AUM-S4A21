@@ -347,18 +347,16 @@ internal sealed class AumUpdateService
             if (!_opt.Force && AumVersion.Compare(candidate.Version, _opt.CurrentVersion) <= 0) continue;
 
             Stage(8, "下载清单 · v" + candidate.Version);
-            var (vfOk, vfText, vfErr) = await _source.GetVersionFileAsync(_http, _policy, candidate, token).ConfigureAwait(false);
-            if (!vfOk)
+
+            // 不再读取每个 tag 的 AUM-version.txt：
+            //   · latest 资产直链没有 per-tag 版本文件，且该文件已固定为旧版过渡号（2.17）；
+            //   · 版本真实性由「清单 version 必须等于候选版本」+ 资产 sha256 保证。
+            // 这里只补一道 tag 与候选版本的一致性检查。
+            var tagVer = AumVersion.Normalize(candidate.Tag);
+            if (AumVersion.IsValid(tagVer) && AumVersion.Compare(tagVer, candidate.Version) != 0)
             {
-                rejected.Add("v" + candidate.Version + "：无法读取 AUM-version.txt（" + vfErr + "），视为不可信");
-                Log("[AUM更新] 跳过 v" + candidate.Version + "：" + vfErr, "warning");
-                continue;
-            }
-            var vfVer = AumVersion.Normalize(vfText);
-            if (!AumVersion.IsValid(vfVer) || AumVersion.Compare(vfVer, candidate.Version) != 0)
-            {
-                rejected.Add("v" + candidate.Version + "：AUM-version.txt=" + vfVer + " 与 tag 不符，视为不可信");
-                Log("[AUM更新] 跳过 v" + candidate.Version + "：AUM-version.txt=" + vfVer + " 与 tag 不一致", "warning");
+                rejected.Add("v" + candidate.Version + "：tag=" + candidate.Tag + " 与候选版本不符，视为不可信");
+                Log("[AUM更新] 跳过 v" + candidate.Version + "：tag 与候选版本不一致", "warning");
                 continue;
             }
 
@@ -406,8 +404,12 @@ internal sealed class AumUpdateService
         if (!string.IsNullOrEmpty(manifest.MinSupportedVersion) &&
             AumVersion.Compare(manifest.MinSupportedVersion, _opt.CurrentVersion) > 0)
         {
-            plan.Error = "当前版本 v" + _opt.CurrentVersion + " 低于该发行包要求的最低版本 v" +
-                         manifest.MinSupportedVersion + "，请手动下载完整包升级。";
+            plan.Error = !string.IsNullOrEmpty(manifest.LegacyBridgeVersion)
+                ? "当前版本 v" + _opt.CurrentVersion + " 低于该发行包要求的最低版本 v" +
+                  manifest.MinSupportedVersion + "。请先升级到过渡版 v" + manifest.LegacyBridgeVersion +
+                  "，再由过渡版下载当前发行包。"
+                : "当前版本 v" + _opt.CurrentVersion + " 低于该发行包要求的最低版本 v" +
+                  manifest.MinSupportedVersion + "，请手动下载完整包升级。";
             Log("[AUM更新] " + plan.Error, "error");
             return plan;
         }

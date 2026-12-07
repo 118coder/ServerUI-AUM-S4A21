@@ -27,6 +27,10 @@ internal sealed class AumManifest
     public List<AumAsset> Assets { get; } = new List<AumAsset>();
     public string MinSupportedVersion { get; set; }
     public string NotesUrl { get; set; }
+    /// <summary>资产所在 tag（v2.24）。旧清单没有该字段时按 "v"+Version 推导。</summary>
+    public string Tag { get; set; }
+    /// <summary>过渡版版本号（仅用于给低于 minSupportedVersion 的客户端指路）。</summary>
+    public string LegacyBridgeVersion { get; set; }
 
     private static readonly Regex Sha256Re = new Regex("^[0-9a-f]{64}$", RegexOptions.Compiled);
     /// <summary>
@@ -179,6 +183,28 @@ internal sealed class AumManifest
 
             if (root.TryGetProperty("notesUrl", out var notesEl) && notesEl.ValueKind == JsonValueKind.String)
                 m.NotesUrl = notesEl.GetString();
+
+            if (root.TryGetProperty("tag", out var tagEl) && tagEl.ValueKind == JsonValueKind.String)
+            {
+                var tag = AumVersion.Normalize(tagEl.GetString());
+                if (AumVersion.IsValid(tag)) m.Tag = "v" + tag;
+            }
+            if (m.Tag == null) m.Tag = "v" + m.Version;
+
+            // legacyBridge 允许两种写法：字符串版本号，或 { "version": "2.17" } 对象
+            if (root.TryGetProperty("legacyBridge", out var lbEl))
+            {
+                if (lbEl.ValueKind == JsonValueKind.String)
+                    m.LegacyBridgeVersion = AumVersion.Normalize(lbEl.GetString());
+                else if (lbEl.ValueKind == JsonValueKind.Object &&
+                         lbEl.TryGetProperty("version", out var lbv) && lbv.ValueKind == JsonValueKind.String)
+                    m.LegacyBridgeVersion = AumVersion.Normalize(lbv.GetString());
+                if (!string.IsNullOrEmpty(m.LegacyBridgeVersion) && !AumVersion.IsValid(m.LegacyBridgeVersion))
+                {
+                    error = "legacyBridge.version 格式非法：" + m.LegacyBridgeVersion;
+                    return null;
+                }
+            }
 
             // 必须有当前形态的资产；否则若另一形态存在也先接受，交给上层提示（严格模式下直接拒绝）
             var need = KindForShape(selfContained);

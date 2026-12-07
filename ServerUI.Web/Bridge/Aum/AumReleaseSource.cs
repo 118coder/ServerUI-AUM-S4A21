@@ -19,6 +19,8 @@ internal sealed class AumReleaseCandidate
     public string SourceZipUrl;     // 该 tag 的源码 zip
     public string VersionFileUrl;   // 该 tag 的 AUM-version.txt
     public string ReleasePageUrl;
+    /// <summary>ListAsync 已经拿到的清单原文（有则跳过二次下载）。</summary>
+    public string ManifestText;
     public Dictionary<string, string> AssetDigests = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -57,9 +59,10 @@ internal sealed class AumGitHubSource : IAumReleaseSource
 {
     public const string Repo = "118coder/ServerUI-AUM-S4A21";
     public const string RepoUrl = "https://github.com/" + Repo;
-    public const string ApiBase = "https://api.github.com/repos/" + Repo;
 
-    private static readonly Regex TagRe = new Regex(@"^v(\d+(?:\.\d+){1,3})$", RegexOptions.Compiled);
+    /// <summary>latest 资产的固定短链：不经过 GitHub API、不需要任何令牌。</summary>
+    public static string LatestManifestUrl => RepoUrl + "/releases/latest/download/latest.json";
+
     private const long MaxSourceZipBytes = 200L * 1024 * 1024;
 
     public string Name => "GitHub " + Repo;
@@ -69,33 +72,22 @@ internal sealed class AumGitHubSource : IAumReleaseSource
     {
         var list = new List<AumReleaseCandidate>();
 
+        // 唯一发现入口：latest 资产直链。不列 releases、不调 api.github.com、不带令牌。
         var (ok, body, err) = await AumNet.GetStringAsync(
-            http, policy, ApiBase + "/releases?per_page=50", 1024 * 1024, token).ConfigureAwait(false);
+            http, policy, LatestManifestUrl, 256 * 1024, token).ConfigureAwait(false);
 
         if (ok)
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(body);
-                if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var rel in doc.RootElement.EnumerateArray())
-                    {
-                        var c = ParseApiRelease(rel);
-                        if (c != null) list.Add(c);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                log?.Invoke("[AUM更新] Releases API 解析失败：" + ex.Message);
-            }
+            var c = CandidateFromManifest(body, LatestManifestUrl, log);
+            if (c != null) list.Add(c);
+            else err = "latest.json 的 version 字段非法";
         }
         else
         {
-            log?.Invoke("[AUM更新] Releases API 不可用（" + err + "），改用 releases/latest 单一入口");
+            log?.Invoke("[AUM更新] latest.json 不可用（" + err + "），改用 releases/latest 单一入口");
         }
 
+        // 兜底：读 /releases/latest 的 302 Location 拿 tag（同样不需要令牌）
         if (list.Count == 0)
         {
             var single = await ResolveLatestRedirectAsync(http, policy, token, log).ConfigureAwait(false);
@@ -106,52 +98,41 @@ internal sealed class AumGitHubSource : IAumReleaseSource
         return (list, list.Count == 0 ? (err ?? "仓库没有可用 Release") : null);
     }
 
-    private static AumReleaseCandidate ParseApiRelease(JsonElement rel)
+    /// <summary>只从清单里取 version/tag 做候选；清单原文缓存给 Plan 复用，避免二次下载。</summary>
+    private static AumReleaseCandidate CandidateFromManifest(string body, string manifestUrl, Action<string> log)
     {
-        if (rel.ValueKind != JsonValueKind.Object) return null;
-        if (rel.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True) return null;
-        if (rel.TryGetProperty("prerelease", out var p) && p.ValueKind == JsonValueKind.True) return null;
-        if (!rel.TryGetProperty("tag_name", out var tagEl) || tagEl.ValueKind != JsonValueKind.String) return null;
-
-        var tag = tagEl.GetString() ?? "";
-        var m = TagRe.Match(tag);
-        if (!m.Success) return null;
-        var version = m.Groups[1].Value;
-
-        var c = new AumReleaseCandidate
+        try
         {
-            Version = version,
-            Tag = tag,
-            ReleasePageUrl = RepoUrl + "/releases/tag/" + tag,
-            VersionFileUrl = "https://raw.githubusercontent.com/" + Repo + "/" + tag + "/AUM-version.txt",
-            SourceZipUrl = RepoUrl + "/archive/refs/tags/" + tag + ".zip",
-            ManifestUrl = RepoUrl + "/releases/download/" + tag + "/latest.json"
-        };
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
 
-        if (rel.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var a in assets.EnumerateArray())
+            string ver = null;
+            if (root.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String)
+                ver = AumVersion.Normalize(v.GetString());
+            if (!AumVersion.IsValid(ver)) return null;
+
+            var tag = "v" + ver;
+            if (root.TryGetProperty("tag", out var t) && t.ValueKind == JsonValueKind.String)
             {
-                if (!a.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String) continue;
-                var name = nameEl.GetString();
-
-                if (string.Equals(name, "latest.json", StringComparison.OrdinalIgnoreCase) &&
-                    a.TryGetProperty("browser_download_url", out var urlEl) &&
-                    urlEl.ValueKind == JsonValueKind.String)
-                {
-                    c.ManifestUrl = urlEl.GetString();
-                }
-
-                if (a.TryGetProperty("digest", out var digEl) && digEl.ValueKind == JsonValueKind.String)
-                {
-                    var digest = digEl.GetString() ?? "";
-                    if (digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-                        c.AssetDigests[name] = digest.Substring(7).Trim().ToLowerInvariant();
-                }
+                var tv = AumVersion.Normalize(t.GetString());
+                if (AumVersion.IsValid(tv) && AumVersion.Compare(tv, ver) == 0) tag = "v" + tv;
             }
-        }
 
-        return c;
+            return new AumReleaseCandidate
+            {
+                Version = ver,
+                Tag = tag,
+                ReleasePageUrl = RepoUrl + "/releases/tag/" + tag,
+                ManifestUrl = manifestUrl,
+                ManifestText = body
+            };
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke("[AUM更新] latest.json 解析失败：" + ex.Message);
+            return null;
+        }
     }
 
     /// <summary>GET /releases/latest（不自动跟跳）→ 从 Location 里取 tag。</summary>
@@ -185,7 +166,6 @@ internal sealed class AumGitHubSource : IAumReleaseSource
                 Version = version,
                 Tag = tag,
                 ReleasePageUrl = target,
-                VersionFileUrl = "https://raw.githubusercontent.com/" + Repo + "/" + tag + "/AUM-version.txt",
                 SourceZipUrl = RepoUrl + "/archive/refs/tags/" + tag + ".zip",
                 ManifestUrl = RepoUrl + "/releases/download/" + tag + "/latest.json"
             };
@@ -199,7 +179,11 @@ internal sealed class AumGitHubSource : IAumReleaseSource
 
     public Task<(bool Ok, string Body, string Error)> GetManifestTextAsync(
         HttpClient http, AumNetPolicy policy, AumReleaseCandidate c, CancellationToken token)
-        => AumNet.GetStringAsync(http, policy, c.ManifestUrl, 256 * 1024, token);
+    {
+        if (!string.IsNullOrEmpty(c.ManifestText))
+            return Task.FromResult((true, c.ManifestText, (string)null));
+        return AumNet.GetStringAsync(http, policy, c.ManifestUrl, 256 * 1024, token);
+    }
 
     public async Task<(bool Ok, string Body, string Error)> GetVersionFileAsync(
         HttpClient http, AumNetPolicy policy, AumReleaseCandidate c, CancellationToken token)
@@ -212,7 +196,9 @@ internal sealed class AumGitHubSource : IAumReleaseSource
         HttpClient http, AumNetPolicy policy, AumReleaseCandidate c, AumAsset asset,
         string destPath, Action<string> log, Action<long, long> onProgress, CancellationToken token)
     {
-        var url = RepoUrl + "/releases/download/" + c.Tag + "/" + asset.Name;
+        var url = string.IsNullOrEmpty(c.Tag)
+            ? RepoUrl + "/releases/latest/download/" + asset.Name
+            : RepoUrl + "/releases/download/" + c.Tag + "/" + asset.Name;
         return AumNet.DownloadAsync(http, policy, url, destPath, asset.Size, asset.Size, asset.Sha256, log, onProgress, token);
     }
 

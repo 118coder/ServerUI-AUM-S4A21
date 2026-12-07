@@ -1,0 +1,178 @@
+name: Server Release (upstream)
+
+# 服务端 / GM 工具的预编译发行包（不再让玩家本地编译）。
+#
+# 一次性配置（仓库 Settings）：
+#   Variables: UPSTREAM_REPO   = 主源仓库，形如 owner/ServerS4A21（私有）
+#              GMTOOL_REPO     = GM 工具源码仓库，形如 owner/S4A21GmTool（可选）
+#   Secrets:   UPSTREAM_READ_TOKEN = 对上述仓库有只读权限的 fine-grained PAT
+#
+# 令牌只在 runner 内用于 git clone，不会进入任何构建产物或客户端；
+# 客户端只按公开的 release 资产 + sha256 下载。
+on:
+  schedule:
+    - cron: '30 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: server-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout (AUM repo)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Guard configuration
+        shell: pwsh
+        run: |
+          if (-not '${{ vars.UPSTREAM_REPO }}') { throw '未配置 Variables.UPSTREAM_REPO（主源仓库 owner/repo）' }
+          if (-not '${{ secrets.UPSTREAM_READ_TOKEN }}') { throw '未配置 Secrets.UPSTREAM_READ_TOKEN（只读令牌）' }
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Clone upstream (token stays in runner)
+        id: clone
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.UPSTREAM_READ_TOKEN }}
+        run: |
+          $repo = '${{ vars.UPSTREAM_REPO }}'
+          $url  = "https://x-access-token:$env:TOKEN@github.com/$repo.git"
+          git clone --depth 1 $url _upstream
+          $sha = (git -C _upstream rev-parse --short=8 HEAD).Trim()
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          Write-Host "上游 commit：$sha"
+
+      - name: Detect changes
+        id: detect
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = '${{ steps.clone.outputs.sha }}'
+          $prev = ''
+          if (gh release view server-latest --json assets --jq '.assets[].name' 2>$null) {
+            gh release download server-latest -p server-latest.json -D _meta --clobber 2>$null
+            if (Test-Path '_meta/server-latest.json') {
+              $prev = (Get-Content '_meta/server-latest.json' -Raw | ConvertFrom-Json).commit
+            }
+          }
+          if ($prev -eq $sha) {
+            "changed=false" >> $env:GITHUB_OUTPUT
+            Write-Host "上游未变化（$sha），跳过构建"
+          } else {
+            "changed=true" >> $env:GITHUB_OUTPUT
+            Write-Host "检测到新提交：$prev → $sha"
+          }
+
+      - name: Publish server
+        if: steps.detect.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          $proj = Get-ChildItem -Path _upstream -Recurse -Filter 'DfoServer.csproj' -File |
+                  Select-Object -First 1
+          if (-not $proj) { throw '上游仓库里找不到 Server/DfoServer/DfoServer.csproj' }
+          dotnet publish $proj.FullName -c Release -r win-x64 --self-contained false -o _out/server
+          if ($LASTEXITCODE -ne 0) { throw '服务端编译失败' }
+
+      - name: Publish GM tool
+        if: steps.detect.outputs.changed == 'true' && vars.GMTOOL_REPO != ''
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.UPSTREAM_READ_TOKEN }}
+        run: |
+          $repo = '${{ vars.GMTOOL_REPO }}'
+          git clone --depth 1 "https://x-access-token:$env:TOKEN@github.com/$repo.git" _gm
+          $proj = Get-ChildItem -Path _gm -Recurse -Filter 'DfoGmTool.csproj' -File |
+                  Select-Object -First 1
+          if (-not $proj) { throw "GM 仓库 $repo 里找不到 DfoGmTool.csproj" }
+          dotnet publish $proj.FullName -c Release -r win-x64 --self-contained false -o _out/gmtool
+          if ($LASTEXITCODE -ne 0) { throw 'GM 工具编译失败' }
+
+      - name: Package (binaries only; Data/Pvf/DB never included)
+        if: steps.detect.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+
+          function Stage-Clean($src, $dst) {
+            New-Item -ItemType Directory -Force $dst | Out-Null
+            Get-ChildItem -Path $src -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring((Resolve-Path $src).Path.Length).TrimStart('\')
+              if ($rel -match '^(?i)(Data|Pvf)[\\/]') { return }
+              if ($rel -match '(?i)\.(db|pvf|cra)$') { return }
+              $target = Join-Path $dst $rel
+              New-Item -ItemType Directory -Force (Split-Path $target -Parent) | Out-Null
+              Copy-Item $_.FullName $target -Force
+            }
+          }
+
+          Stage-Clean '_out/server' '_stage/server'
+          Compress-Archive -Path '_stage/server/*' -DestinationPath 'release/ServerS4A21-server-win-x64.zip' -Force
+
+          if (Test-Path '_out/gmtool') {
+            Stage-Clean '_out/gmtool' '_stage/gmtool'
+            Compress-Archive -Path '_stage/gmtool/*' -DestinationPath 'release/ServerS4A21-gmtool-win-x64.zip' -Force
+          }
+
+      - name: Write manifest
+        if: steps.detect.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          $sha = '${{ steps.clone.outputs.sha }}'
+          $ver = (Get-Date -Format 'yyyy.MM.dd') + '-' + $sha
+          $assets = @()
+          foreach ($item in @(
+            @{ kind='server'; name='ServerS4A21-server-win-x64.zip'; inner='DfoServer.exe' },
+            @{ kind='gmtool'; name='ServerS4A21-gmtool-win-x64.zip'; inner='DfoGmTool.exe' }
+          )) {
+            $p = "release/$($item.name)"
+            if (-not (Test-Path $p)) { continue }
+            $assets += [ordered]@{
+              kind   = $item.kind
+              name   = $item.name
+              sha256 = (Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant()
+              size   = (Get-Item $p).Length
+              inner  = $item.inner
+            }
+          }
+          if ($assets.Count -eq 0) { throw '没有任何可发布的服务端资产' }
+
+          $m = [ordered]@{
+            schema   = 1
+            channel  = 'stable'
+            version  = $ver
+            commit   = $sha
+            builtAt  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            assets   = $assets
+          }
+          $json = $m | ConvertTo-Json -Depth 6
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path 'release') 'server-latest.json'), $json,
+            (New-Object Text.UTF8Encoding($false)))
+
+      - name: Publish release assets
+        if: steps.detect.outputs.changed == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 固定 tag server-latest；prerelease=true 让它不参与 AUM 自身的 releases/latest 发现。
+          gh release view server-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create server-latest --prerelease --title "Server latest (auto)" `
+              --notes "服务端/GM 工具的自动预编译包；由 Server Release 流水线覆盖更新。"
+          }
+          gh release upload server-latest release/* --clobber
+          Write-Host '已发布 server-latest'

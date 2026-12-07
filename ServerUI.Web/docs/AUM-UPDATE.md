@@ -1,5 +1,9 @@
 # 更新AUM：发行包直替 + 源码编译（长期方案）
 
+> v2.24 起：发现通道改为 `releases/latest/download/latest.json`（无 GitHub API、无令牌）；
+> 旧版 2.16 的升级路径与版本号规则见 `docs/UPDATE-ARCHITECTURE.md`。
+> 清单仍为 `schema=1`，新增可选 `tag` / `legacyBridge`，`minSupportedVersion=2.17`。
+
 > 适用版本：v2.20+ · 实现位置：`Bridge/Aum/`、`--healthcheck`、`tools/make-release.ps1`、`.github/workflows/release.yml`
 
 ---

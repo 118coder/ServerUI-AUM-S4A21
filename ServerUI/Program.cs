@@ -83,6 +83,30 @@ static class Program
                 TimeTool.SyncFromArg();
                 return;
             }
+            // v2.17: 过渡版发行包检测（只读；不下载、不替换，供验收与排障）
+            if (args[0] == "--bridgecheck")
+            {
+                try
+                {
+                    var b = new Services.ReleaseBootstrap();
+                    var found = b.CheckAsync("2.17").GetAwaiter().GetResult();
+                    var json = "{\"ok\":true,\"found\":" + (found ? "true" : "false")
+                        + ",\"latest\":\"" + (b.LatestVersion ?? "") + "\""
+                        + ",\"tag\":\"" + (b.LatestTag ?? "") + "\""
+                        + ",\"kind\":\"" + (b.ChosenAsset != null ? b.ChosenAsset.Kind : "") + "\""
+                        + ",\"asset\":\"" + (b.ChosenAsset != null ? b.ChosenAsset.Name : "") + "\""
+                        + ",\"error\":\"" + (b.Error ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}";
+                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "ServerUI-bridgecheck.json"),
+                        json, new System.Text.UTF8Encoding(false));
+                    Console.WriteLine(json);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("{\"ok\":false,\"error\":\"" + ex.Message + "\"}");
+                }
+                Environment.Exit(0);
+                return;
+            }
         }
 
         try

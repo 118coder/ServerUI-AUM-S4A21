@@ -20,7 +20,7 @@ namespace ServerUI.Web.Bridge;
 /// </summary>
 internal sealed class AppController
 {
-    internal const string Version = "2.23";
+    internal const string Version = "2.24";
 
     // ---- 日志等级（对应旧 Lg 的 Color 语义；前端按 §6.4 配色） ----
     internal const string LDefault = "default";     // (240,240,245)
@@ -449,7 +449,7 @@ internal sealed class AppController
         // 上次更新信息（从 更新日志.txt 读取，走服务内缓存）
         var luText = LastUpdateText(out var luLevel);
 
-        var version = "2.23";
+        var version = "2.24";
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         var snapshot = BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -522,7 +522,7 @@ internal sealed class AppController
         else { stText = "● 未运行"; stLevel = LError; }
 
         var luText = LastUpdateText(out var luLevel);
-        var version = "2.23";
+        var version = "2.24";
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         return BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -981,6 +981,40 @@ internal sealed class AppController
             _stepTarget = 5;
             if (skipLog) L(">>> [跳过更新日志] 已启用，本次不拉取仓库提交记录", LWarning);
             L(full ? ">>> 开始全量更新 <<<" : ">>> 开始增量更新 <<<", LInfo);
+
+            // ---------------- v2.24：优先预编译发行包（无令牌、无需 SDK）
+            //   CI 用仓库 Secrets 里的只读令牌构建，客户端只按公开 Release 下载。
+            //   成功即结束；失败时 2.24+ 不再回落到带令牌的 update.ps1。
+            L(">>> [更新] 优先使用预编译发行包（无需本机 SDK / 不使用任何令牌）");
+            using (var pkgCts = new CancellationTokenSource(TimeSpan.FromMinutes(20)))
+            {
+                var pkg = await ServerPackage.TryUpdateAsync(
+                    Paths.DistDir, Paths.GmToolDir,
+                    m => L(m, LSecondary),
+                    (p, label) => { SetProgress(p, true); if (!string.IsNullOrEmpty(label)) L(">>> [服务端更新] " + label, LSecondary); },
+                    pkgCts.Token).ConfigureAwait(false);
+
+                if (pkg.Handled && pkg.Ok)
+                {
+                    SetProgress(100, false);
+                    L(">>> 更新完成：服务端发行包 " + pkg.Version + (pkg.UpToDate ? "（已是最新）" : ""), LSuccess);
+                    RefreshStatus(force: true);
+                    return new { ok = true, mode = "package", version = pkg.Version, upToDate = pkg.UpToDate };
+                }
+
+                if (pkg.Handled)
+                {
+                    L(">>> 发行包更新失败：" + pkg.Error, LError);
+                    var allowLegacy = Environment.GetEnvironmentVariable("AUM_LEGACY_SERVER_UPDATE") == "1";
+                    if (AumVersion.Compare(Version, "2.24") >= 0 && !allowLegacy)
+                    {
+                        L(">>> 当前版本不再使用「源码编译 + API 令牌」通道；请等 CI 发布 server-latest，或在明确知情时设置 AUM_LEGACY_SERVER_UPDATE=1", LWarning);
+                        SetProgress(0, false);
+                        return new { ok = false, mode = "package", error = pkg.Error };
+                    }
+                    L(">>> 回落到旧版源码编译通道（update.ps1）", LWarning);
+                }
+            }
 
             Updater.OutputReceived += OnUpdateOutput;
             Updater.Completed += OnUpdateCompleted;

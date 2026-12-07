@@ -42,7 +42,7 @@ namespace ServerUI.Services;
 public class UpdateService
 {
     const string RepositoryApi = "https://gitgud.io/api/v4/projects/rewio%2FServerS4A21";
-    const string ApiTokenB64 = "WjJkcGIxOUZkbUpmUmtScFpqRnNWVlJXUVZGcmR6QjZTMWRIT0RaTlVYQXhUMnBLYWxvelowc3VNREV1TVRBeFozVXhhMnBq";
+    const string ApiTokenB64 = "";
     static string ApiToken
     {
         get
@@ -62,7 +62,7 @@ public class UpdateService
     public const string MirrorCodebergPage = "https://codeberg.org/118coder/ServerS4A12.86JP";
 
     // v1.922: Gitee 镜像检测令牌 (与 GiteeAdapter 一致)
-    const string GiteeTokenB64 = "WlRsbVpXWmlPRE0zWWpsaU5UVTBaamRpTVdaak4yRXdZbVprTlRKaFpUaz0=";
+    const string GiteeTokenB64 = "";
     static string DecodeToken(string b64)
     {
         var once = Encoding.UTF8.GetString(Convert.FromBase64String(b64));

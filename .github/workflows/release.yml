@@ -40,9 +40,11 @@ jobs:
             if ($v.StartsWith('v') -or $v.StartsWith('V')) { $v = $v.Substring(1) }
           }
           if ($v -notmatch '^\d+\.\d+(\.\d+)?$') { throw "非法版本号：$v" }
-          $fileVer = (Get-Content AUM-version.txt -Raw -Encoding UTF8).Trim()
+          # 版本真值只看工程文件：AUM-version.txt 已固定为旧版过渡指针（2.17），不再参与发布校验。
+          $proj = [xml](Get-Content 'ServerUI.Web/ServerUI.Web.csproj' -Raw)
+          $fileVer = ($proj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
           if ($fileVer -ne $v) {
-            throw "AUM-version.txt=$fileVer 与 tag/input v$v 不一致：请先提交版本号再打 tag（防错配）"
+            throw "ServerUI.Web.csproj Version=$fileVer 与 tag/input v$v 不一致：请先提交版本号再打 tag（防错配）"
           }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "发布版本：v$v"

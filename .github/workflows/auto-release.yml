@@ -1,0 +1,128 @@
+name: Auto Release (AUM)
+
+# 全自动发版：定时检查 ServerUI.Web 是否有新提交，有则自动 +1 补丁号、
+# 打 tag、构建并发布 Release。全程只用 GITHUB_TOKEN，不依赖任何个人令牌。
+#
+# 版本阶梯（关键）：
+#   · AUM-version.txt 在 main 上固定为 2.17 —— 旧版 2.16 只能编译出 2.17 过渡版
+#   · 发布瞬间把它改成真实版本，随 tag 固化下来（2.21~2.23 客户端会校验 tag 内的该文件）
+#   · 随后立刻在 main 上恢复 2.17，避免旧版用户被指向新架构版本
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release-aum
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Decide next version
+        id: decide
+        shell: pwsh
+        run: |
+          git config user.name  "aum-release-bot"
+          git config user.email "aum-release-bot@users.noreply.github.com"
+
+          $tags = @(git tag --list 'v*' --sort=-v:refname)
+          $last = if ($tags.Count -gt 0) { $tags[0] } else { '' }
+
+          $changed = $true
+          if ($last) {
+            git diff --quiet "$last..HEAD" -- ServerUI.Web
+            $changed = ($LASTEXITCODE -ne 0)
+          }
+
+          if (-not $changed -and '${{ github.event_name }}' -ne 'workflow_dispatch') {
+            "should=false" >> $env:GITHUB_OUTPUT
+            Write-Host "自 $last 以来 ServerUI.Web 无改动，跳过发布"
+            return
+          }
+
+          if ($last) {
+            $v = [version]$last.Substring(1)
+            $next = "{0}.{1}.{2}" -f $v.Major, $v.Minor, ($v.Build + 1)
+          } else {
+            $next = '2.24'
+          }
+
+          "should=true"     >> $env:GITHUB_OUTPUT
+          "version=$next"   >> $env:GITHUB_OUTPUT
+          Write-Host "准备发布 v$next（上一个 tag：$last）"
+
+      - name: Bump version files (tag snapshot)
+        if: steps.decide.outputs.should == 'true'
+        shell: pwsh
+        run: |
+          $v = '${{ steps.decide.outputs.version }}'
+          function Replace-Text($path, $pairs) {
+            $t = Get-Content $path -Raw
+            foreach ($p in $pairs) { $t = $t.Replace($p[0], $p[1]) }
+            [IO.File]::WriteAllText((Resolve-Path $path), $t, (New-Object Text.UTF8Encoding($false)))
+          }
+
+          Replace-Text 'ServerUI.Web/ServerUI.Web.csproj' @(
+            @('<Version>', "<Version>$v</Version>"),
+            @('<AssemblyVersion>', "<AssemblyVersion>$v.0</AssemblyVersion>"),
+            @('<FileVersion>', "<FileVersion>$v.0</FileVersion>"),
+            @('<InformationalVersion>', "<InformationalVersion>$v</InformationalVersion>")
+          )
+
+          $app = 'ServerUI.Web/Bridge/AppController.cs'
+          $t = Get-Content $app -Raw
+          $t = [regex]::Replace($t, 'internal const string Version = "\d+(\.\d+)*";', 'internal const string Version = "' + $v + '";')
+          $t = [regex]::Replace($t, 'var version = "\d+(\.\d+)*";', 'var version = "' + $v + '";')
+          [IO.File]::WriteAllText((Resolve-Path $app), $t, (New-Object Text.UTF8Encoding($false)))
+
+          $net = 'ServerUI.Web/Bridge/Aum/AumNet.cs'
+          $t = Get-Content $net -Raw
+          $t = [regex]::Replace($t, 'ServerUI-AUM-Updater/\d+(\.\d+)*', "ServerUI-AUM-Updater/$v")
+          [IO.File]::WriteAllText((Resolve-Path $net), $t, (New-Object Text.UTF8Encoding($false)))
+
+          $js = 'ServerUI.Web/web/js/app.js'
+          $t = Get-Content $js -Raw
+          $t = [regex]::Replace($t, "version: '\d+(\.\d+)*',", "version: '$v',")
+          [IO.File]::WriteAllText((Resolve-Path $js), $t, (New-Object Text.UTF8Encoding($false)))
+
+          $set = 'ServerUI.Web/web/js/pages/settings.js'
+          $t = Get-Content $set -Raw
+          $t = [regex]::Replace($t, "ctx\.version \|\| '\d+(\.\d+)*'", "ctx.version || '$v'")
+          [IO.File]::WriteAllText((Resolve-Path $set), $t, (New-Object Text.UTF8Encoding($false)))
+
+          $idx = 'ServerUI.Web/web/index.html'
+          $t = Get-Content $idx -Raw
+          $t = [regex]::Replace($t, 'v\d+(\.\d+)+ · ServerS4A21-AUM', "v$v · ServerS4A21-AUM")
+          [IO.File]::WriteAllText((Resolve-Path $idx), $t, (New-Object Text.UTF8Encoding($false)))
+
+          # 发布快照：真实版本（随 tag 固化，2.21~2.23 客户端依赖它做一致性校验）
+          Set-Content -Path 'AUM-version.txt' -Value $v -Encoding UTF8 -NoNewline
+
+          git add -A
+          git commit -m "release: v$v"
+          git tag "v$v"
+          git push origin HEAD:main
+          git push origin "v$v"
+
+      - name: Restore legacy pointer on main
+        if: steps.decide.outputs.should == 'true'
+        shell: pwsh
+        run: |
+          # 旧版 2.16 只读这个文件：main 上必须永远停在 2.17（过渡版），
+          # 否则 2.16 会以为自己能直升新架构。
+          Set-Content -Path 'AUM-version.txt' -Value '2.17' -Encoding UTF8 -NoNewline
+          git add AUM-version.txt
+          git commit -m "chore: 恢复旧版过渡版本指针 2.17"
+          git push origin HEAD:main

@@ -63,6 +63,17 @@ if ((Get-Item $ScriptRoot).Name -eq 'ps1核心') { $ScriptRoot = (Get-Item $Scri
 # SrcRoot = 服务端源码主目录（脚本目录下的 ServerS4A21-AUM 文件夹）
 # 这是更新操作的目标目录，所有文件都会同步到这里
 $SrcRoot = Join-Path $ScriptRoot "ServerS4A21-AUM"
+# ==================================================================
+#  v2.24：旧更新通道停用
+#  服务端 / GM 工具改由 CI 发布预编译发行包（客户端下载安装），
+#  本脚本不再携带任何 API 令牌。确实需要旧通道时显式设置
+#  AUM_LEGACY_SERVER_UPDATE=1（自担风险，且仓库需可公开访问）。
+# ==================================================================
+if ($env:AUM_LEGACY_SERVER_UPDATE -ne '1') {
+    Write-Host "旧更新通道已停用：请使用新版管理器的「预编译发行包」更新（不再使用 API 令牌）。"
+    exit 1
+}
+
 
 
 # ==================================================================
@@ -85,7 +96,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
 #   $b1 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw))
 #   $b2 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($b1))
 #   将 $b2 的值替换下方
-$ApiTokenB64 = "WjJkcGIxOUZkbUpmUmtScFpqRnNWVlJXUVZGcmR6QjZTMWRIT0RaTlVYQXhUMnBLYWxvelowc3VNREV1TVRBeFozVXhhMnBq"
+$ApiTokenB64 = ""
 $ApiToken = $utf8.GetString([Convert]::FromBase64String($utf8.GetString([Convert]::FromBase64String($ApiTokenB64))))
 
 # HTTP 请求头 —— GitLab API 使用 "PRIVATE-TOKEN" 方式认证
@@ -113,7 +124,7 @@ $MirrorGitHubPage   = "https://github.com/118coder/ServerS4A12.86JP"
 $MirrorCodebergPage = "https://codeberg.org/118coder/ServerS4A12.86JP"
 
 # Gitee API 令牌 — 双重 base64 编码存放（防扫描）
-$GiteeTokenB64 = "WlRsbVpXWmlPRE0zWWpsaU5UVTBaamRpTVdaak4yRXdZbVprTlRKaFpUaz0="
+$GiteeTokenB64 = ""
 $GiteeToken = $utf8.GetString([Convert]::FromBase64String($utf8.GetString([Convert]::FromBase64String($GiteeTokenB64))))
 
 # 服务端 latest.zip 直链（Gitee 优先 → GitHub → Codeberg）
@@ -247,7 +258,7 @@ function Download-FromGitee($url, $target, $timeout = 30) {
 # 通过 GitHub API 获取 download_url（含临时 token）再下载
 function Download-FromGitHub($repoPath, $target, $timeout = 30) {
     try {
-        $tokenB64 = "WjJod1gyOUdVVVJHZFc1dFEwSkVaRzQzTVZObVVWRm5NWFUzYzJObVRVZzNaakZzUmtOa1FnPT0="
+        $tokenB64 = ""
         $ghToken = $utf8.GetString([Convert]::FromBase64String($utf8.GetString([Convert]::FromBase64String($tokenB64))))
         $apiUrl = "https://api.github.com/repos/118coder/ServerS4A12.86JP/contents/$repoPath" + "?ref=main"
         $headers = @{"Authorization" = "token $ghToken"; "Accept" = "application/vnd.github.v3+json"}
@@ -369,7 +380,7 @@ function Get-MirrorMeta($type) {
             $meta = $resp.Content | ConvertFrom-Json
         }
         elseif ($type -eq "github") {
-            $tokenB64 = "WjJod1gyOUdVVVJHZFc1dFEwSkVaRzQzTVZObVVWRm5NWFUzYzJObVRVZzNaakZzUmtOa1FnPT0="
+            $tokenB64 = ""
             $tok = $utf8.GetString([Convert]::FromBase64String($utf8.GetString([Convert]::FromBase64String($tokenB64))))
             $resp = Invoke-WebRequest -Uri "https://api.github.com/repos/118coder/ServerS4A12.86JP/contents/latest.json?ref=main" -Headers @{"Authorization"="token $tok"; "Accept"="application/vnd.github.v3+json"} -UseBasicParsing -TimeoutSec 15
             $j = $resp.Content | ConvertFrom-Json

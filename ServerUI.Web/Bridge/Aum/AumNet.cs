@@ -67,7 +67,7 @@ internal sealed class AumNetPolicy
 /// </summary>
 internal static class AumNet
 {
-    public const string UserAgent = "ServerUI-AUM-Updater/2.23";
+    public const string UserAgent = "ServerUI-AUM-Updater/2.24";
     public const int MaxRedirects = 5;
     public const int ConnectTimeoutSeconds = 15;
     public const int TotalTimeoutSeconds = 180;
@@ -79,7 +79,6 @@ internal static class AumNet
     public static readonly string[] AllowedHosts =
     {
         "github.com",
-        "api.github.com",
         "objects.githubusercontent.com",
         "raw.githubusercontent.com",
         "codeload.github.com",

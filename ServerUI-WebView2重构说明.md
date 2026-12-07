@@ -207,3 +207,15 @@ ServerUI-有依赖版.exe --selftest
 - `--dlltest`：12 项断言，覆盖「添加 → 取消勾选行仍在 → 重新勾选恢复 → 删除才消失 → 可重新添加 → 启动器手工条目也显示」。
 - ui-shots 增加 `dll-custom-keep` 断言；DX 用例的固定 `wait` 改为轮询 `dx.set`，消除时序抖动导致的偶发假失败。
 - 版本 2.23。
+
+## 十五、v2.24 变更（分级更新）
+
+- 旧版 2.16 → 2.17 过渡版 → 最新版：`AUM-version.txt` 在 main 固定为 2.17，旧工程版本也固定为 2.17；
+  过渡版新增 `ReleaseBootstrap`，直接下载官方发行包（无 API、无令牌、无 SDK 依赖）。
+- 新架构发现通道改为 `releases/latest/download/latest.json`，移除 `api.github.com` 依赖。
+- 清单保持 schema=1，新增可选 `tag` / `legacyBridge`；`minSupportedVersion` 提到 2.17。
+- 服务端/GM 更新改走 CI 预编译包（`server-latest.json`），跳过 Data/Pvf/DB；
+  `update.ps1` 默认停用并清空所有令牌字面量。
+- 新增 CI：`auto-release.yml`（自动发版 + 恢复 2.17 指针）、`server-release.yml`（上游构建发布）。
+- 详见 `ServerUI.Web/docs/UPDATE-ARCHITECTURE.md` 与 `docs/HANDOFF-分级更新-2.24.md`。
+- 版本 2.24。

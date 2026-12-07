@@ -823,6 +823,20 @@ public partial class MainForm : AntdUI.Window
     async System.Threading.Tasks.Task CheckAUMUpdate()
     {
         Lg(">>> 正在检测 AUM 管理器更新...", Color.CornflowerBlue);
+
+        // v2.17 过渡版：先看新架构发行包（无令牌、无 SDK 依赖）
+        _bridge.OutputReceived += Lg;
+        bool bridgeFound;
+        try { bridgeFound = await _bridge.CheckAsync(VER); }
+        catch { bridgeFound = false; }
+        finally { _bridge.OutputReceived -= Lg; }
+        if (bridgeFound)
+        {
+            Lg("[AUM自检] 发现新架构版本 v" + _bridge.LatestVersion + "（当前过渡版 v" + VER +
+               "），点击【更新AUM】即可直接升级。", Gn);
+            return;
+        }
+
         _au.OutputReceived += Lg;
         try
         {
@@ -851,6 +865,49 @@ public partial class MainForm : AntdUI.Window
     {
         // v2.03: 更新AUM 前检测残留 PS1 (无残留不弹窗)
         CheckLeftoverPs1Prompt();
+
+        // ============================================================
+        // v2.17 过渡版：优先「发行包直替」
+        //   2.16 →（源码编译）→ 2.17 →（这里）→ 最新新架构版本
+        //   不调 GitHub API、不带令牌、不需要本机 SDK。
+        // ============================================================
+        _bridge.OutputReceived += Lg;
+        bool bridgeFound;
+        try { bridgeFound = await _bridge.CheckAsync(VER); }
+        catch { bridgeFound = false; }
+        finally { _bridge.OutputReceived -= Lg; }
+
+        if (bridgeFound)
+        {
+            var br = MessageBox.Show(
+                "检测到新架构版本 v" + _bridge.LatestVersion + "（当前过渡版 v" + VER + "）。\n\n" +
+                "将直接下载官方发行包，校验 SHA256 与版本后替换，不需要本机 .NET SDK。\n继续？",
+                "AUM自更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (br != DialogResult.Yes) return;
+
+            var lastPct = -1;
+            var bridgeOk = await _bridge.RunAsync(VER, Application.ExecutablePath, (pct, text) =>
+            {
+                var ip = (int)pct;
+                if (ip == lastPct) return;
+                lastPct = ip;
+                Lg("[AUM过渡] " + text, Color.CornflowerBlue);
+            });
+            if (bridgeOk)
+            {
+                Lg("[AUM过渡] 升级完成，正在退出旧版本...", Gn);
+                Environment.Exit(0);
+                return;
+            }
+
+            Lg("[AUM过渡] 升级失败：" + (_bridge.Error ?? "未知错误"), Rd);
+            var fb = MessageBox.Show(
+                "发行包升级失败：\n" + (_bridge.Error ?? "未知错误") + "\n\n" +
+                "是否改用「下载源码 + 本地编译」方式？（需要 .NET 10 SDK）",
+                "AUM自更新", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (fb != DialogResult.Yes) return;
+        }
+
         if (!_hasSdk)
         {
             Lg("[AUM更新] 需要 .NET 10 SDK 才能自更新，请先点击【安装NET.10 SDK】安装。", Rd);

@@ -265,6 +265,36 @@ internal static class UpdaterTests
                 "ok=" + result.Ok + " strategy=" + result.Strategy + " err=" + Trim(result.Error),
                 result.Ok && result.Strategy == "package");
         }
+
+        // ---------------- 16. 无令牌通道 + 旧清单兼容
+        {
+            Check("发现通道不含 GitHub API", "AllowedHosts 不含 api.github.com",
+                string.Join(",", AumNet.AllowedHosts),
+                !AumNet.AllowedHosts.Any(h => h.Equals("api.github.com", StringComparison.OrdinalIgnoreCase)));
+
+            Check("发现入口为 latest 资产直链", "…/releases/latest/download/latest.json",
+                AumGitHubSource.LatestManifestUrl,
+                AumGitHubSource.LatestManifestUrl.EndsWith("/releases/latest/download/latest.json", StringComparison.Ordinal));
+
+            var sha = new string('a', 64);
+            var withNew = "{\"schema\":1,\"version\":\"" + TargetVer + "\",\"tag\":\"v" + TargetVer +
+                "\",\"channel\":\"stable\",\"minSupportedVersion\":\"2.17\"," +
+                "\"legacyBridge\":{\"version\":\"2.17\"}," +
+                "\"assets\":[{\"kind\":\"fd\",\"name\":\"ServerUI-fd.zip\",\"sha256\":\"" + sha +
+                "\",\"size\":123,\"inner\":\"ServerUI-有依赖版.exe\"}]}";
+            var mNew = AumManifest.ParseStrict(withNew, TargetVer, false, out var eNew);
+            Check("新清单 tag/legacyBridge", "tag=v" + TargetVer + " bridge=2.17",
+                mNew == null ? eNew : ("tag=" + mNew.Tag + " bridge=" + mNew.LegacyBridgeVersion),
+                mNew != null && mNew.Tag == "v" + TargetVer && mNew.LegacyBridgeVersion == "2.17");
+
+            var oldOnly = "{\"schema\":1,\"version\":\"" + TargetVer + "\",\"channel\":\"stable\"," +
+                "\"assets\":[{\"kind\":\"fd\",\"name\":\"ServerUI-fd.zip\",\"sha256\":\"" + sha +
+                "\",\"size\":123,\"inner\":\"ServerUI-有依赖版.exe\"}]}";
+            var mOld = AumManifest.ParseStrict(oldOnly, TargetVer, false, out var eOld);
+            Check("旧清单仍兼容（无 tag/legacyBridge）", "tag 推导为 v" + TargetVer,
+                mOld == null ? eOld : mOld.Tag,
+                mOld != null && mOld.Tag == "v" + TargetVer && mOld.LegacyBridgeVersion == null);
+        }
     }
 
     // ================================================================

@@ -124,9 +124,9 @@ public partial class MainForm : AntdUI.Window
 
     // VER = 当前工具版本号 — 显示在窗口标题和启动日志中
 #if NET48
-    internal const string VER = "2.16-V";   // Win7 兼容模式
+    internal const string VER = "2.17-V";   // Win7 兼容模式
 #else
-    internal const string VER = "2.16";
+    internal const string VER = "2.17";
 #endif
 
     // ===== 路径计算 =====
@@ -144,7 +144,8 @@ public partial class MainForm : AntdUI.Window
     internal readonly ServerService _sv = new();  // 服务端进程管理
     internal readonly ArchiveService _ar = new();  // 存档文件管理
     internal readonly UpdateService _up = new();  // 更新脚本调用
-    readonly SelfUpdateService  _au = new();  // AUM管理器自更新
+    readonly SelfUpdateService  _au = new();  // AUM管理器自更新（源码编译，旧通道）
+    readonly ReleaseBootstrap   _bridge = new(); // v2.17 过渡版：发行包直替（无 SDK / 无令牌）
     readonly MirrorUploadService _mu = new(); // 镜像上传服务
 
     // ===== UI 控件字段 =====

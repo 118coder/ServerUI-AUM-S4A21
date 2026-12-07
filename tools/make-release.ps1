@@ -49,15 +49,14 @@ New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
 function Write-Step($t) { Write-Host ""; Write-Host "==> $t" -ForegroundColor Cyan }
 
-# ---------------------------------------------------------------- 1. 版本文件
-Write-Step "同步 AUM-version.txt → $Version"
-$current = if (Test-Path $verFile) { (Get-Content $verFile -Raw -Encoding UTF8).Trim() } else { '' }
-if ($current -ne $Version) {
-    Set-Content -Path $verFile -Value $Version -Encoding UTF8 -NoNewline
-    Write-Host "    已更新（原值：$current）"
-} else {
-    Write-Host "    已一致"
-}
+# ---------------------------------------------------------------- 1. 版本校验
+# AUM-version.txt 是「旧版 2.16 的过渡版本指针」，固定为 2.17，本脚本不再改写它。
+# 发布版本的真值来自 csproj；这里只做一致性校验，防止 -Version 与工程版本错配。
+Write-Step "校验工程版本 = $Version"
+$projVer = ([xml](Get-Content $webProj -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+if ($projVer -ne $Version) { throw "ServerUI.Web.csproj 的 Version=$projVer 与 -Version=$Version 不一致" }
+$legacyPin = if (Test-Path $verFile) { (Get-Content $verFile -Raw -Encoding UTF8).Trim() } else { '' }
+Write-Host "    工程版本一致；AUM-version.txt（旧版过渡指针）=$legacyPin"
 
 # ---------------------------------------------------------------- 2. 发布
 $dotnet = 'dotnet'
@@ -150,7 +149,10 @@ $manifest = [ordered]@{
     schema              = 1
     version             = $Version
     channel             = 'stable'
-    minSupportedVersion = '2.0'
+    # 新架构最低版本 2.17：低于它的一律走「2.16 → 2.17 过渡版」两段式
+    minSupportedVersion = '2.17'
+    legacyBridge        = [ordered]@{ version = '2.17'; kind = 'source-compile'; note = '旧版 2.16 仅能升级到该过渡版，再由过渡版下载正式发行包' }
+    tag                 = "v$Version"
     notesUrl            = $notesUrl
     assets              = @($assets | ForEach-Object {
         [ordered]@{ kind = $_.kind; name = $_.name; sha256 = $_.sha256; size = $_.size; inner = $_.inner }
