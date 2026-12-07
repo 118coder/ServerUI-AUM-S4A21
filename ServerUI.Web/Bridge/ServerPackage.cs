@@ -27,7 +27,9 @@ internal static class ServerPackage
 {
     public const string RepoUrl = "https://github.com/118coder/ServerUI-AUM-S4A21";
     /// <summary>固定 tag：CI 每次覆盖上传，不参与 AUM 自身的 releases/latest。</summary>
+    /// <summary>指针清单：始终指向最新构建，内容里的 tag 才是资产所在版本。</summary>
     public const string ManifestUrl = RepoUrl + "/releases/download/server-latest/server-latest.json";
+    public const string DefaultAssetTag = "server-latest";
     public const string MarkerName = ".aum-server-version";
 
     private static readonly Regex Sha256Re = new Regex("^[0-9a-f]{64}$", RegexOptions.Compiled);
@@ -83,6 +85,7 @@ internal static class ServerPackage
             }
             r.Version = parsed.Version;
             r.Commit = parsed.Commit;
+            var assetTag = string.IsNullOrWhiteSpace(parsed.Tag) ? DefaultAssetTag : parsed.Tag.Trim();
 
             var marker = Path.Combine(distDir, MarkerName);
             var local = ReadMarker(marker);
@@ -107,7 +110,7 @@ internal static class ServerPackage
 
                 var serverZip = Path.Combine(tmp, "server.zip");
                 progress?.Invoke(8, "下载服务端发行包");
-                var d1 = await DownloadAsync(http, serverAsset, serverZip, token).ConfigureAwait(false);
+                var d1 = await DownloadAsync(http, assetTag, serverAsset, serverZip, token).ConfigureAwait(false);
                 if (!d1.Ok) { r.Handled = true; r.Error = d1.Error; return r; }
 
                 progress?.Invoke(55, "解压服务端");
@@ -128,7 +131,7 @@ internal static class ServerPackage
                 {
                     progress?.Invoke(78, "下载 GM 工具");
                     var gmZip = Path.Combine(tmp, "gmtool.zip");
-                    var d2 = await DownloadAsync(http, gmAsset, gmZip, token).ConfigureAwait(false);
+                    var d2 = await DownloadAsync(http, assetTag, gmAsset, gmZip, token).ConfigureAwait(false);
                     if (!d2.Ok) { r.Handled = true; r.Error = d2.Error; return r; }
 
                     var stageGm = Path.Combine(tmp, "gmtool");
@@ -167,7 +170,7 @@ internal static class ServerPackage
 
     private sealed class Manifest
     {
-        public string Version, Commit;
+        public string Version, Commit, Tag;
         public readonly List<Asset> Assets = new List<Asset>();
     }
 
@@ -186,7 +189,8 @@ internal static class ServerPackage
             var m = new Manifest
             {
                 Version = Str(root, "version"),
-                Commit = Str(root, "commit")
+                Commit = Str(root, "commit"),
+                Tag = Str(root, "tag")
             };
             if (string.IsNullOrWhiteSpace(m.Commit) || m.Commit.Length < 6) { error = "commit 缺失或过短"; return null; }
             if (string.IsNullOrWhiteSpace(m.Version)) m.Version = m.Commit;
@@ -247,9 +251,9 @@ internal static class ServerPackage
     // ------------------------------------------------------------------ 下载 / 解压
 
     private static async Task<(bool Ok, string Error)> DownloadAsync(
-        System.Net.Http.HttpClient http, Asset a, string dest, CancellationToken token)
+        System.Net.Http.HttpClient http, string assetTag, Asset a, string dest, CancellationToken token)
     {
-        var url = RepoUrl + "/releases/download/server-latest/" + a.Name;
+        var url = RepoUrl + "/releases/download/" + assetTag + "/" + a.Name;
         var d = await AumNet.DownloadAsync(http, AumNetPolicy.Strict, url, dest,
             a.Size, a.Size, a.Sha256, null, null, token).ConfigureAwait(false);
         return (d.Ok, d.Error);

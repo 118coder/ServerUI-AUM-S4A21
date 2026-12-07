@@ -81,9 +81,6 @@ jobs:
             "changed=true" >> $env:GITHUB_OUTPUT
             Write-Host "检测到新提交：$prev → $sha"
           }
-          # gh release view 在“首次发布”时会返回非 0；PowerShell 会把最后一条原生命令的
-          # 退出码当成步骤结果，这里显式归零，避免首次运行被误判失败。
-          exit 0
 
       - name: Publish server
         if: steps.detect.outputs.changed == 'true'
@@ -161,10 +158,12 @@ jobs:
           }
           if ($assets.Count -eq 0) { throw '没有任何可发布的服务端资产' }
 
+          $tag = 'server-' + $ver
           $m = [ordered]@{
             schema   = 1
             channel  = 'stable'
             version  = $ver
+            tag      = $tag
             commit   = $sha
             builtAt  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
             assets   = $assets
@@ -179,11 +178,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 固定 tag server-latest；prerelease=true 让它不参与 AUM 自身的 releases/latest 发现。
+          $ver = (Get-Content 'release/server-latest.json' -Raw | ConvertFrom-Json).version
+          $tag = "server-$ver"
+
+          # 1) 每次构建一个独立版本（prerelease，不参与 AUM 的 releases/latest）
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --prerelease --title "Server $ver" `
+              --notes "服务端/GM 工具自动预编译包（$ver）。"
+          }
+          gh release upload $tag release/* --clobber
+          Write-Host "已发布 $tag"
+
+          # 2) 指针 release：固定 tag server-latest，始终指向最新构建。
+          #    兼容 v2.24 客户端（它按固定 URL 取资产），因此这里同时上传 zip；
+          #    v2.25+ 会读 manifest 里的 tag 去独立版本取包，届时可只保留 manifest。
           gh release view server-latest *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create server-latest --prerelease --title "Server latest (auto)" `
-              --notes "服务端/GM 工具的自动预编译包；由 Server Release 流水线覆盖更新。"
+            gh release create server-latest --prerelease --title "Server latest (pointer)" `
+              --notes "仅作指针：内容里的 tag 指向最新构建版本。"
           }
           gh release upload server-latest release/* --clobber
-          Write-Host '已发布 server-latest'
+          Write-Host '已更新 server-latest 指针'
+
+          # 3) 只保留最近 3 个构建版本，删除更早的（连 tag 一起清理）
+          $all = gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json
+          $builds = @($all | Where-Object { $_.tagName -match '^server-\d{4}\.' } |
+                            Sort-Object createdAt -Descending)
+          $drop = @($builds | Select-Object -Skip 3)
+          foreach ($r in $drop) {
+            gh release delete $r.tagName --yes --cleanup-tag
+            Write-Host "已清理旧版本 $($r.tagName)"
+          }
+          Write-Host ("保留版本：" + (($builds | Select-Object -First 3 | ForEach-Object { $_.tagName }) -join ', '))
+          exit 0
