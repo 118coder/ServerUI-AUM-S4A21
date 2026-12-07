@@ -81,6 +81,9 @@ jobs:
             "changed=true" >> $env:GITHUB_OUTPUT
             Write-Host "检测到新提交：$prev → $sha"
           }
+          # gh release view 在“首次发布”时会返回非 0；PowerShell 会把最后一条原生命令的
+          # 退出码当成步骤结果，这里显式归零，避免首次运行被误判失败。
+          exit 0
 
       - name: Publish server
         if: steps.detect.outputs.changed == 'true'
