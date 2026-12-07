@@ -15,6 +15,11 @@ on:
   schedule:
     - cron: '30 */6 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: '强制重建（忽略上游 commit 未变化）'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -74,9 +79,10 @@ jobs:
               $prev = (Get-Content '_meta/server-latest.json' -Raw | ConvertFrom-Json).commit
             }
           }
-          if ($prev -eq $sha) {
+          $force = '${{ inputs.force }}' -eq 'true'
+          if ($prev -eq $sha -and -not $force) {
             "changed=false" >> $env:GITHUB_OUTPUT
-            Write-Host "上游未变化（$sha），跳过构建"
+            Write-Host "上游未变化（$sha），跳过构建（如需重建请勾选 force）"
           } else {
             "changed=true" >> $env:GITHUB_OUTPUT
             Write-Host "检测到新提交：$prev → $sha"
@@ -140,7 +146,7 @@ jobs:
         shell: pwsh
         run: |
           $sha = '${{ steps.clone.outputs.sha }}'
-          $ver = (Get-Date -Format 'yyyy.MM.dd') + '-' + $sha
+          $ver = (Get-Date -Format 'yyyy.MM.dd.HHmm') + '-' + $sha
           $assets = @()
           foreach ($item in @(
             @{ kind='server'; name='ServerS4A21-server-win-x64.zip'; inner='DfoServer.exe' },

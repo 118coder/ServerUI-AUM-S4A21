@@ -143,6 +143,20 @@ public sealed partial class App : Application
             return;
         }
 
+        // ---- 服务端/GM 预编译包沙箱测试（真实网络，临时目录）----
+        if (args.Length > 0 && args[0] == "--servertest")
+        {
+            int code;
+            try { code = ServerPackageTests.Run(args); }
+            catch (Exception ex)
+            {
+                try { Console.Error.WriteLine(ex); } catch { }
+                code = 3;
+            }
+            Shutdown(code);
+            return;
+        }
+
         // ---- DLL 扩展沙箱测试（临时目录，不碰真实游戏目录）----
         if (args.Length > 0 && args[0] == "--dlltest")
         {
