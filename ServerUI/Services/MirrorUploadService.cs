@@ -12,7 +12,7 @@ namespace ServerUI.Services;
 
 public class MirrorUploadService
 {
-    const string GitGudTokenB64 = "WjJkcGIxOUZkbUpmUmtScFpqRnNWVlJXUVZGcmR6QjZTMWRIT0RaTlVYQXhUMnBLYWxvelowc3VNREV1TVRBeFozVXhhMnBq";
+    const string GitGudTokenB64 = "";
     static string GitGudToken => Decode2(GitGudTokenB64);
     const string GitHubRepo = "118coder/ServerS4A12.86JP";
     const string GitGudZip = "https://gitgud.io/api/v4/projects/rewio%2FServerS4A21/repository/archive.zip?sha=master";

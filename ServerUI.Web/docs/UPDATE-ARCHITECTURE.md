@@ -145,9 +145,9 @@ AUM管理组件\ServerUI-兼容模式.exe --bridgecheck   # 或任意 2.17 产�
 
 | 类型 | 名称 | 值 |
 |---|---|---|
-| Variables | `UPSTREAM_CLONE_URL` | 主源克隆地址（**不含令牌**），如 `https://gitgud.io/rewio/ServerS4A21.git` |
-| Variables | `GMTOOL_CLONE_URL` | GM 工具克隆地址（可选），如 `https://gitgud.io/rewio/S4A21GmTool.git` |
-| Secrets | `UPSTREAM_READ_TOKEN` | 对上述仓库有只读权限的令牌（GitLab 用 `oauth2:`，GitHub 用 `x-access-token:`，工作流按域名自动选） |
+| Variables | `UPSTREAM_REPO` | 主源仓库 `owner/repo`（私有） |
+| Variables | `GMTOOL_REPO` | GM 工具源码仓库（可选） |
+| Secrets | `UPSTREAM_READ_TOKEN` | 对上述仓库有**只读**权限的 fine-grained PAT |
 
 之后每 6 小时：克隆上游（令牌只在 runner 内）→ 比对 commit → `dotnet publish`
 → 只打包二进制（排除 Data/Pvf/DB）→ 写清单 → 覆盖上传到固定 tag `server-latest`
@@ -159,7 +159,7 @@ AUM管理组件\ServerUI-兼容模式.exe --bridgecheck   # 或任意 2.17 产�
 
 旧版本的令牌（GitGud / Gitee / GitHub 镜像）曾以双重 base64 写在
 `SelfUpdateService` / `UpdateService` / `update.ps1` 中，并已进入 git 历史。
-本次已从当前源码移除并停用旧通道，但**必须在各平台把旧令牌吊销/轮换**，
+本次已从当前源码移除并停用旧通道（镜像上传脚本改为读取 `GITGUD_TOKEN` / `GITHUB_TOKEN` / `CODEBERG_TOKEN` / `GITEE_TOKEN` 环境变量），但**必须在各平台把旧令牌吊销/轮换**，
 否则历史提交里的字符串仍然有效。
 
 ---

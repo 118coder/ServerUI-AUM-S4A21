@@ -11,7 +11,7 @@ public class GiteeAdapter : IMirrorPlatform
 {
     public string Name => "Gitee";
 
-    const string TokenB64 = "WlRsbVpXWmlPRE0zWWpsaU5UVTBaamRpTVdaak4yRXdZbVprTlRKaFpUaz0=";
+    const string TokenB64 = "";
     const string Repo = "c118oder/ServerS4A12.86JP";
     static string Token => Encoding.UTF8.GetString(Convert.FromBase64String(Encoding.UTF8.GetString(Convert.FromBase64String(TokenB64))));
     string ApiBase => $"https://gitee.com/api/v5/repos/{Repo}/contents";

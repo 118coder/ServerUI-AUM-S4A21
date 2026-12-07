@@ -11,7 +11,7 @@ public class CodebergAdapter : IMirrorPlatform
 {
     public string Name => "Codeberg";
 
-    const string TokenB64 = "WlRKa09HVmpOR1E1TW1Zek5UUmpZVFZrT0dOa1kyTTFaVFUyWmpNek1EVTNaRGRpTVRVM01RPT0=";
+    const string TokenB64 = "";
     const string Repo = "118coder/ServerS4A12.86JP";
     static string Token => Encoding.UTF8.GetString(Convert.FromBase64String(Encoding.UTF8.GetString(Convert.FromBase64String(TokenB64))));
     string ApiBase => $"https://codeberg.org/api/v1/repos/{Repo}/contents";
