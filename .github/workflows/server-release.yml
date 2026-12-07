@@ -3,8 +3,10 @@ name: Server Release (upstream)
 # 服务端 / GM 工具的预编译发行包（不再让玩家本地编译）。
 #
 # 一次性配置（仓库 Settings）：
-#   Variables: UPSTREAM_REPO   = 主源仓库，形如 owner/ServerS4A21（私有）
-#              GMTOOL_REPO     = GM 工具源码仓库，形如 owner/S4A21GmTool（可选）
+#   Variables: UPSTREAM_CLONE_URL = 主源克隆地址（不含令牌），
+#                                  如 https://gitgud.io/rewio/ServerS4A21.git
+#              GMTOOL_CLONE_URL   = GM 工具克隆地址（可选），
+#                                  如 https://gitgud.io/rewio/S4A21GmTool.git
 #   Secrets:   UPSTREAM_READ_TOKEN = 对上述仓库有只读权限的 fine-grained PAT
 #
 # 令牌只在 runner 内用于 git clone，不会进入任何构建产物或客户端；
@@ -34,7 +36,7 @@ jobs:
       - name: Guard configuration
         shell: pwsh
         run: |
-          if (-not '${{ vars.UPSTREAM_REPO }}') { throw '未配置 Variables.UPSTREAM_REPO（主源仓库 owner/repo）' }
+          if (-not '${{ vars.UPSTREAM_CLONE_URL }}') { throw '未配置 Variables.UPSTREAM_CLONE_URL（主源克隆地址，不含令牌）' }
           if (-not '${{ secrets.UPSTREAM_READ_TOKEN }}') { throw '未配置 Secrets.UPSTREAM_READ_TOKEN（只读令牌）' }
 
       - name: Setup .NET 10
@@ -48,9 +50,12 @@ jobs:
         env:
           TOKEN: ${{ secrets.UPSTREAM_READ_TOKEN }}
         run: |
-          $repo = '${{ vars.UPSTREAM_REPO }}'
-          $url  = "https://x-access-token:$env:TOKEN@github.com/$repo.git"
-          git clone --depth 1 $url _upstream
+          $raw  = '${{ vars.UPSTREAM_CLONE_URL }}'
+          $u    = [Uri]$raw
+          # GitLab(GitGud/Gitee) 用 oauth2:<token>；GitHub 用 x-access-token:<token>
+          $user = if ($u.Host -match 'gitgud|gitlab|gitee') { 'oauth2' } else { 'x-access-token' }
+          $auth = "https://${user}:$env:TOKEN@$($u.Host)$($u.PathAndQuery)"
+          git clone --depth 1 $auth _upstream
           $sha = (git -C _upstream rev-parse --short=8 HEAD).Trim()
           "sha=$sha" >> $env:GITHUB_OUTPUT
           Write-Host "上游 commit：$sha"
@@ -88,16 +93,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '服务端编译失败' }
 
       - name: Publish GM tool
-        if: steps.detect.outputs.changed == 'true' && vars.GMTOOL_REPO != ''
+        if: steps.detect.outputs.changed == 'true' && vars.GMTOOL_CLONE_URL != ''
         shell: pwsh
         env:
           TOKEN: ${{ secrets.UPSTREAM_READ_TOKEN }}
         run: |
-          $repo = '${{ vars.GMTOOL_REPO }}'
-          git clone --depth 1 "https://x-access-token:$env:TOKEN@github.com/$repo.git" _gm
+          $raw  = '${{ vars.GMTOOL_CLONE_URL }}'
+          $u    = [Uri]$raw
+          $user = if ($u.Host -match 'gitgud|gitlab|gitee') { 'oauth2' } else { 'x-access-token' }
+          $auth = "https://${user}:$env:TOKEN@$($u.Host)$($u.PathAndQuery)"
+          git clone --depth 1 $auth _gm
           $proj = Get-ChildItem -Path _gm -Recurse -Filter 'DfoGmTool.csproj' -File |
                   Select-Object -First 1
-          if (-not $proj) { throw "GM 仓库 $repo 里找不到 DfoGmTool.csproj" }
+          if (-not $proj) { throw "GM 仓库 $raw 里找不到 DfoGmTool.csproj" }
           dotnet publish $proj.FullName -c Release -r win-x64 --self-contained false -o _out/gmtool
           if ($LASTEXITCODE -ne 0) { throw 'GM 工具编译失败' }
 
