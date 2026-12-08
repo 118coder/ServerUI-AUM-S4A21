@@ -54,6 +54,16 @@ public class UpdateService
 
     // v1.911: 镜像仓库 URL（当 GitGud 不可达时自动切换）
     // update.ps1 已集成智能源切换：GitGud 不可达 → Gitee(国内) → GitHub → Codeberg → 本地缓存
+    /// <summary>
+    /// v2.29 候选方案优先级（从先到后）：GitGud 主源 → Gitee（国内快）→ GitHub（海外稳）
+    /// → Codeberg（兜底）→ 上传者模式（开发者推镜像，令牌有效且主源可达才启用）→ 本地缓存。
+    /// 旧代码里 C# 检测的返回顺序是 GitHub→Codeberg→Gitee，和 update.ps1 的下载顺序
+    /// Gitee→GitHub→Codeberg 对不上；统一以这里为准。
+    /// </summary>
+    public static readonly string[] SourcePriority = {
+        "GitGud", "Gitee", "GitHub", "Codeberg", "上传者模式", "本地缓存"
+    };
+
     public const string MirrorGiteeRaw     = "https://gitee.com/c118oder/ServerS4A12.86JP/raw/main";
     public const string MirrorGitHubRaw    = "https://raw.githubusercontent.com/118coder/ServerS4A12.86JP/main";
     public const string MirrorCodebergRaw  = "https://codeberg.org/118coder/ServerS4A12.86JP/raw/branch/main";
@@ -221,7 +231,10 @@ public class UpdateService
         }
         catch { geTimer.Stop(); results["Gitee"] = (false, geTimer.ElapsedMilliseconds); }
 
-        return results;
+        var ordered = new Dictionary<string, (bool Available, long LatencyMs)>();
+        foreach (var name in SourcePriority)
+            if (results.TryGetValue(name, out var value)) ordered[name] = value;
+        return ordered;
     }
 
     /*

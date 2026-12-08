@@ -75,7 +75,15 @@ internal static class PlayProbe
             try { clients = File.Exists(clientCount) ? File.ReadAllLines(clientCount).Length : 0; } catch { }
             result.AppendLine("clientLaunches: " + clients);
 
-            var ok = reused && gameSecond && clients >= 2;
+            // v2.29: 服务端没启动时点【重启】必须等价于【启动】。
+            Wait(app.ServerStopAsync(), 30000);
+            Thread.Sleep(600);
+            var third = Wait(app.ServerRestartAsync(), 30000);
+            result.AppendLine("restartWhenStopped: " + Json(third));
+            var thirdJson = Json(third);
+            var restartAsStart = thirdJson.IndexOf("\"wasRunning\":false", StringComparison.Ordinal) >= 0
+                && thirdJson.IndexOf("\"started\":true", StringComparison.Ordinal) >= 0;
+            var ok = reused && gameSecond && clients >= 2 && restartAsStart;
             result.AppendLine("ok: " + ok);
             exit = ok ? 0 : 1;
         }

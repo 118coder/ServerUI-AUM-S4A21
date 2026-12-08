@@ -376,6 +376,17 @@ internal sealed class AumUpdateService
                 continue;
             }
 
+            // v2.29: 把"能不能装上"的检查提前到候选筛选阶段。
+            // 旧顺序是先选中候选、再决定策略，最后才发现清单缺当前运行形态的资产，
+            // 此时已经错过了下一个可用候选。
+            if (parsed.Find(AumManifest.KindForShape(IsSelfContained)) == null)
+            {
+                rejected.Add("v" + candidate.Version + "：清单缺少当前运行形态的资产（"
+                             + AumManifest.KindForShape(IsSelfContained) + "）");
+                Log("[AUM更新] 跳过 v" + candidate.Version + "：缺少当前形态的发行包", "warning");
+                continue;
+            }
+
             manifest = parsed;
             chosen = candidate;
             break;

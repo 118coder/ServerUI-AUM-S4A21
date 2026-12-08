@@ -94,8 +94,19 @@ internal sealed class AumGitHubSource : IAumReleaseSource
             if (single != null) list.Add(single);
         }
 
-        list.Sort((a, b) => AumVersion.Compare(b.Version, a.Version));
-        return (list, list.Count == 0 ? (err ?? "仓库没有可用 Release") : null);
+        // 候选排序（v2.29）：版本降序 → 同版本时已拿到清单原文的优先（少一次请求、已校验）
+        // → tag 降序做稳定兜底；同版本去重，避免同一个版本被重复校验两次。
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ordered = list.Where(c => seen.Add(c.Version)).ToList();
+        ordered.Sort((a, b) => {
+            var cmp = AumVersion.Compare(b.Version, a.Version);
+            if (cmp != 0) return cmp;
+            cmp = (string.IsNullOrEmpty(b.ManifestText) ? 0 : 1)
+                .CompareTo(string.IsNullOrEmpty(a.ManifestText) ? 0 : 1);
+            if (cmp != 0) return cmp;
+            return string.Compare(b.Tag, a.Tag, StringComparison.OrdinalIgnoreCase);
+        });
+        return (ordered, ordered.Count == 0 ? (err ?? "仓库没有可用 Release") : null);
     }
 
     /// <summary>只从清单里取 version/tag 做候选；清单原文缓存给 Plan 复用，避免二次下载。</summary>

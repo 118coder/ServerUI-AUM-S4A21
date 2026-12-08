@@ -20,7 +20,7 @@ namespace ServerUI.Web.Bridge;
 /// </summary>
 internal sealed class AppController
 {
-    internal const string Version = "2.28";
+    internal const string Version = "2.29";
 
     // ---- 日志等级（对应旧 Lg 的 Color 语义；前端按 §6.4 配色） ----
     internal const string LDefault = "default";     // (240,240,245)
@@ -455,7 +455,7 @@ internal sealed class AppController
         // 上次更新信息（从 更新日志.txt 读取，走服务内缓存）
         var luText = LastUpdateText(out var luLevel);
 
-        var version = "2.28";
+        var version = "2.29";
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         var snapshot = BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -551,7 +551,7 @@ internal sealed class AppController
         else { stText = "● 未运行"; stLevel = LError; }
 
         var luText = LastUpdateText(out var luLevel);
-        var version = "2.28";
+        var version = "2.29";
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         return BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -674,6 +674,31 @@ internal sealed class AppController
 
     public async Task<object> ServerRestartAsync()
     {
+        // v2.29: 没启动过服务端时点【重启】，必须是"直接启动"，不能先走一遍停止流程。
+        // 旧实现无条件 Stop() + 等 1.2 秒，既会在日志里留下误导性的"停止"，也会误杀
+        // 上一次残留的孤儿进程后再启动；这里先判断实际存活状态。
+        var wasRunning = ServerAlive();
+        if (!wasRunning)
+        {
+            L(">>> 服务端未运行，【重启服务端】按【启动服务端】处理", LInfo);
+            Server.Start(Paths.ServerRoot);
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(10000).ConfigureAwait(false);
+                try { Server.HideConsoleWindow(); } catch { }
+            });
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(10000).ConfigureAwait(false);
+                try { ServerService.HideDfoServerWindow(); } catch { }
+            });
+
+            await Task.Delay(600).ConfigureAwait(false);
+            RefreshStatus(force: true);
+            return new { restarted = true, started = true, reused = false, wasRunning = false };
+        }
+
         L(">>> 点击了重启服务端", LInfo);
         await Task.Run(() => Server.Stop()).ConfigureAwait(false);
         await Task.Delay(1200).ConfigureAwait(false);
@@ -693,7 +718,7 @@ internal sealed class AppController
 
         await Task.Delay(600).ConfigureAwait(false);
         RefreshStatus(force: true);
-        return new { restarted = true };
+        return new { restarted = true, started = true, reused = false, wasRunning = true };
     }
 
     // ================================================================
