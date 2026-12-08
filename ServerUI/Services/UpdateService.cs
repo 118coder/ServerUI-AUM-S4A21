@@ -1,4 +1,4 @@
-/*
+﻿/*
  * ==================================================================
  * 更新编排服务 (UpdateService)
  * ==================================================================
@@ -437,8 +437,8 @@ public class UpdateService
         var text = GetLogText(baseDir);
         if (string.IsNullOrEmpty(text)) return "--";
 
-        // 查找最后一个 "版本:" 位置
-        var idx = text.LastIndexOf("版本:");
+        // 查找第一个 "版本:" 位置（新条目置顶）
+        var idx = text.IndexOf("版本:", StringComparison.Ordinal); // v2.28: 日志头部是最新一次
         if (idx >= 0)
         {
             // 截取从 "版本:" 到行尾的内容
