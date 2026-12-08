@@ -33,11 +33,12 @@ internal static class ServerPackageTests
 
             Console.WriteLine("servertest root: " + root);
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+            var logPath = Path.Combine(root, "更新日志.txt");
             var outcome = ServerPackage.TryUpdateAsync(
                 dist, gm,
                 m => Console.WriteLine("[log] " + m),
                 (p, l) => Console.WriteLine("[progress] " + (int)p + "% " + l),
-                cts.Token).GetAwaiter().GetResult();
+                cts.Token, logPath).GetAwaiter().GetResult();
 
             Check(ref pass, ref fail, "通道接管", outcome.Handled, "handled=" + outcome.Handled);
             Check(ref pass, ref fail, "安装成功", outcome.Ok, "ok=" + outcome.Ok + " err=" + outcome.Error);
@@ -54,6 +55,10 @@ internal static class ServerPackageTests
             var markerText = File.Exists(marker) ? File.ReadAllText(marker) : "";
             Check(ref pass, ref fail, "已写入版本标记", markerText.Contains(outcome.Commit ?? "\u0000"),
                 "marker=" + markerText.Replace("\r", " ").Replace("\n", " "));
+
+            var logText = File.Exists(logPath) ? File.ReadAllText(logPath) : "";
+            Check(ref pass, ref fail, "更新日志已写入", logText.Contains("预编译发行包") && logText.Contains("更新历史"),
+                "logLen=" + logText.Length);
 
             var gmExe = Path.Combine(gm, "publish", "DfoGmTool.exe");
             Check(ref pass, ref fail, "GM 工具已安装", File.Exists(gmExe),

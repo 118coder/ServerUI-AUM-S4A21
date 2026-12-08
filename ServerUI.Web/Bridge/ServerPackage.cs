@@ -53,7 +53,8 @@ internal static class ServerPackage
 
     public static async Task<Outcome> TryUpdateAsync(
         string distDir, string gmToolDir, Action<string> log,
-        Action<double, string> progress, CancellationToken token)
+        Action<double, string> progress, CancellationToken token,
+        string updateLogPath = null)
     {
         var r = new Outcome();
         try
@@ -171,6 +172,8 @@ internal static class ServerPackage
     private sealed class Manifest
     {
         public string Version, Commit, Tag;
+        public string UpdateLog;
+        public int CommitCount;
         public readonly List<Asset> Assets = new List<Asset>();
     }
 
@@ -190,8 +193,11 @@ internal static class ServerPackage
             {
                 Version = Str(root, "version"),
                 Commit = Str(root, "commit"),
-                Tag = Str(root, "tag")
+                Tag = Str(root, "tag"),
+                UpdateLog = Str(root, "updateLog")
             };
+            if (root.TryGetProperty("commitCount", out var cc) && cc.ValueKind == JsonValueKind.Number)
+                m.CommitCount = cc.GetInt32();
             if (string.IsNullOrWhiteSpace(m.Commit) || m.Commit.Length < 6) { error = "commit 缺失或过短"; return null; }
             if (string.IsNullOrWhiteSpace(m.Version)) m.Version = m.Commit;
 
@@ -314,6 +320,26 @@ internal static class ServerPackage
             Directory.CreateDirectory(Path.GetDirectoryName(dst));
             File.Copy(f, dst, true);
         }
+    }
+
+    /// <summary>新日志置顶 + 旧内容保留；总大小封顶 512 KB，避免无限增长。</summary>
+    private static void WriteUpdateLog(string path, string fresh)
+    {
+        try
+        {
+            var old = "";
+            if (File.Exists(path))
+            {
+                try { old = File.ReadAllText(path, Encoding.UTF8); } catch { }
+            }
+            var text = fresh.TrimEnd() + "\r\n\r\n" + old.TrimStart();
+            const int cap = 512 * 1024;
+            if (text.Length > cap) text = text.Substring(0, cap) + "\r\n…（日志过长已截断）\r\n";
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+        }
+        catch { /* 日志写失败不影响更新本身 */ }
     }
 
     private static string ReadMarker(string path)

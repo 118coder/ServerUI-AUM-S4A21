@@ -60,7 +60,7 @@ jobs:
           # GitLab(GitGud/Gitee) 用 oauth2:<token>；GitHub 用 x-access-token:<token>
           $user = if ($u.Host -match 'gitgud|gitlab|gitee') { 'oauth2' } else { 'x-access-token' }
           $auth = "https://${user}:$env:TOKEN@$($u.Host)$($u.PathAndQuery)"
-          git clone --depth 1 $auth _upstream
+          git clone --filter=blob:none $auth _upstream
           $sha = (git -C _upstream rev-parse --short=8 HEAD).Trim()
           "sha=$sha" >> $env:GITHUB_OUTPUT
           Write-Host "上游 commit：$sha"
@@ -80,6 +80,7 @@ jobs:
             }
           }
           $force = '${{ inputs.force }}' -eq 'true'
+          "prev=$prev" >> $env:GITHUB_OUTPUT
           if ($prev -eq $sha -and -not $force) {
             "changed=false" >> $env:GITHUB_OUTPUT
             Write-Host "上游未变化（$sha），跳过构建（如需重建请勾选 force）"
@@ -165,14 +166,62 @@ jobs:
           if ($assets.Count -eq 0) { throw '没有任何可发布的服务端资产' }
 
           $tag = 'server-' + $ver
+
+          # ---- 提交记录（替代旧 update.ps1 的 GitLab API 拉取；无需令牌）
+          $prev = '${{ steps.detect.outputs.prev }}'
+          $raw = if ($prev) {
+            git -C _upstream log --no-merges --date=short --pretty=format:'%ad|%s' "$prev..HEAD"
+          } else {
+            git -C _upstream log --no-merges -n 20 --date=short --pretty=format:'%ad|%s'
+          }
+          $rows = @($raw | Where-Object { $_ -and $_.Trim().Length -gt 0 })
+          $commitCount = $rows.Count
+
+          $sb = New-Object System.Text.StringBuilder
+          $now = (Get-Date).ToUniversalTime().AddHours(8).ToString('yyyy-MM-dd HH:mm:ss')
+          [void]$sb.AppendLine('========================================')
+          [void]$sb.AppendLine('版本: ' + $ver)
+          [void]$sb.AppendLine('更新时间: ' + $now)
+          [void]$sb.AppendLine('累计提交: ' + $commitCount)
+          [void]$sb.AppendLine('方式: 预编译发行包')
+          [void]$sb.AppendLine('Server Build: OK')
+          [void]$sb.AppendLine('GM Tool Build: ' + $(if (Test-Path 'release/ServerS4A21-gmtool-win-x64.zip') { 'OK' } else { '跳过' }))
+          [void]$sb.AppendLine('========================================')
+          [void]$sb.AppendLine('')
+          [void]$sb.AppendLine('更新历史 (北京时间 UTC+8):')
+          [void]$sb.AppendLine('')
+          $lastDate = ''
+          $dateRows = @()
+          foreach ($r in $rows) {
+            $d = ($r -split '\|', 2)[0]
+            $t = ($r -split '\|', 2)[1]
+            if ($d -ne $lastDate) {
+              if ($lastDate -ne '') {
+                [void]$sb.AppendLine('--- ' + $lastDate + ' (' + $dateRows.Count + ' commits) ---')
+                foreach ($x in $dateRows) { [void]$sb.AppendLine('  ' + $x) }
+                [void]$sb.AppendLine('')
+              }
+              $lastDate = $d
+              $dateRows = @()
+            }
+            $dateRows += $t
+          }
+          if ($lastDate -ne '') {
+            [void]$sb.AppendLine('--- ' + $lastDate + ' (' + $dateRows.Count + ' commits) ---')
+            foreach ($x in $dateRows) { [void]$sb.AppendLine('  ' + $x) }
+          }
+          $updateLog = $sb.ToString()
+
           $m = [ordered]@{
-            schema   = 1
-            channel  = 'stable'
-            version  = $ver
-            tag      = $tag
-            commit   = $sha
-            builtAt  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            assets   = $assets
+            schema      = 1
+            channel     = 'stable'
+            version     = $ver
+            tag         = $tag
+            commit      = $sha
+            commitCount = $commitCount
+            builtAt     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            updateLog   = $updateLog
+            assets      = $assets
           }
           $json = $m | ConvertTo-Json -Depth 6
           [IO.File]::WriteAllText((Join-Path (Resolve-Path 'release') 'server-latest.json'), $json,
