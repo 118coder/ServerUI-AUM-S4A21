@@ -65,12 +65,16 @@ jobs:
       - name: Gitee mirror reachability (diagnostic)
         continue-on-error: true
         shell: pwsh
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
           $repo = '${{ vars.GITEE_MIRROR_REPO }}'
-          if (-not $repo) { Write-Host '未配置 GITEE_MIRROR_REPO，跳过 Gitee 检查'; return }
+          $tok  = $env:GITEE_TOKEN
+          if (-not $repo -or -not $tok) { Write-Host '未配置 GITEE_MIRROR_REPO / GITEE_TOKEN，跳过 Gitee 检查'; return }
           try {
-            $r = Invoke-WebRequest -Uri "https://gitee.com/$repo/raw/main/latest.json" -UseBasicParsing -TimeoutSec 15
-            Write-Host "Gitee 镜像可达：HTTP $($r.StatusCode)"
+            # 私有仓库 raw 直链匿名访问会 403，必须走 API v5 + access_token
+            $r = Invoke-RestMethod -Uri "https://gitee.com/api/v5/repos/$repo/contents/latest.json?access_token=$tok" -TimeoutSec 15
+            Write-Host "Gitee 镜像可达（API）：sha=$($r.sha)"
           } catch { Write-Warning "Gitee 镜像不可达：$($_.Exception.Message)" }
 
       - name: Upload CI artifact
