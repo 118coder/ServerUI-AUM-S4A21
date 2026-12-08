@@ -238,6 +238,10 @@ jobs:
           [void]$sb.AppendLine('')
           [void]$sb.AppendLine('更新历史 (北京时间 UTC+8):')
           [void]$sb.AppendLine('')
+          if ($commitCount -eq 0) {
+            [void]$sb.AppendLine('（上游无新提交：本次是按最新源码强制重建，只更新了编译产物）')
+            [void]$sb.AppendLine('')
+          }
           $lastDate = ''
           $dateRows = @()
           foreach ($r in $rows) {
