@@ -7,9 +7,10 @@ name: Auto Release (AUM)
 #   · AUM-version.txt 在 main 上固定为 2.17 —— 旧版 2.16 只能编译出 2.17 过渡版
 #   · 发布瞬间把它改成真实版本，随 tag 固化下来（2.21~2.23 客户端会校验 tag 内的该文件）
 #   · 随后立刻在 main 上恢复 2.17，避免旧版用户被指向新架构版本
+# 已停用 main 自动发版：云端编译/测试走 ci-test 分支的 ci-test.yml。
+# 正式发版只在 main 上打 tag vX.Y.Z，由 release.yml 构建发布。
+# 本工作流保留作应急手动入口，需先把下面的 on 改为 workflow_dispatch 才会生效。
 on:
-  schedule:
-    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 permissions:

@@ -3,15 +3,12 @@ name: Release AUM Manager
 # 打 tag（v2.21 / v2.21.1）或手工 dispatch 时，编译三个变体、生成 latest.json，
 # 并创建非 draft / 非 prerelease 的 GitHub Release。
 # 客户端【更新AUM】的「发行包直替」通道消费这里上传的资产。
+# 只允许 tag 触发：手动 dispatch 曾在短时间内连发 v2.26~v2.29，用户被反复提示更新。
+# 测试/编译请走 ci-test 分支；正式发版在 main 上打 tag。
 on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
-    inputs:
-      version:
-        description: '版本号（如 2.21）'
-        required: true
 
 permissions:
   contents: write

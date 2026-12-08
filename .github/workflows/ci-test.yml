@@ -1,0 +1,63 @@
+name: CI Test (branch only)
+
+# 云端编译 + 测试只走 ci-test 分支（或指向 main 的 PR）。
+# 绝不创建 Release / tag / 版本号提升 —— 避免用户被反复提示"发现新版本"。
+# 正式发版：只在 main 上打 tag vX.Y.Z，由 release.yml 处理。
+on:
+  push:
+    branches: [ci-test]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout (branch / PR head)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build (no version bump, no release)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force _ci | Out-Null
+          dotnet publish ServerUI.Web/ServerUI.Web.csproj -c Release -r win-x64 `
+            --self-contained false -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o _ci/fd
+          if ($LASTEXITCODE -ne 0) { throw 'CI 编译失败' }
+
+      - name: Self test + Update test
+        shell: pwsh
+        run: |
+          & '_ci/fd/ServerUI.exe' --selftest
+          if ($LASTEXITCODE -ne 0) { throw '--selftest 失败' }
+          & '_ci/fd/ServerUI.exe' --updatetest
+          if ($LASTEXITCODE -ne 0) { throw '--updatetest 失败' }
+
+      - name: Server package test (network, diagnostic only)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          & '_ci/fd/ServerUI.exe' --servertest
+          if ($LASTEXITCODE -ne 0) { Write-Warning '--servertest 失败（网络抖动不作为 CI 阻断）' }
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ServerUI-ci-${{ github.sha }}
+          path: _ci/fd/ServerUI.exe
+          retention-days: 7
