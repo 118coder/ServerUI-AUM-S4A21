@@ -46,21 +46,21 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          & '_ci/fd/ServerUI.exe' --selftest
-          if ($LASTEXITCODE -ne 0) { Write-Warning "--selftest 在非安装工作区返回 $LASTEXITCODE（仅诊断）" }
+          $p = Start-Process -FilePath '_ci/fd/ServerUI.exe' -ArgumentList '--selftest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Warning "--selftest 在非安装工作区返回 $($p.ExitCode)（仅诊断）" }
 
       - name: Update test (blocking)
         shell: pwsh
         run: |
-          & '_ci/fd/ServerUI.exe' --updatetest
-          if ($LASTEXITCODE -ne 0) { throw '--updatetest 失败' }
+          $p = Start-Process -FilePath '_ci/fd/ServerUI.exe' -ArgumentList '--updatetest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "--updatetest 失败（退出码 $($p.ExitCode)）" }
 
       - name: Server package test (network, diagnostic only)
         continue-on-error: true
         shell: pwsh
         run: |
-          & '_ci/fd/ServerUI.exe' --servertest
-          if ($LASTEXITCODE -ne 0) { Write-Warning '--servertest 失败（网络抖动不作为 CI 阻断）' }
+          $p = Start-Process -FilePath '_ci/fd/ServerUI.exe' -ArgumentList '--servertest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Warning "--servertest 失败（退出码 $($p.ExitCode)，网络抖动不作为 CI 阻断）" }
 
       - name: Upload CI artifact
         uses: actions/upload-artifact@v4
