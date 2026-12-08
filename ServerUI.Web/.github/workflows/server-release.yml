@@ -60,7 +60,7 @@ jobs:
           # GitLab(GitGud/Gitee) 用 oauth2:<token>；GitHub 用 x-access-token:<token>
           $user = if ($u.Host -match 'gitgud|gitlab|gitee') { 'oauth2' } else { 'x-access-token' }
           $auth = "https://${user}:$env:TOKEN@$($u.Host)$($u.PathAndQuery)"
-          git clone --depth 1 $auth _upstream
+          git clone --filter=blob:none $auth _upstream
           $sha = (git -C _upstream rev-parse --short=8 HEAD).Trim()
           "sha=$sha" >> $env:GITHUB_OUTPUT
           Write-Host "上游 commit：$sha"
@@ -80,6 +80,7 @@ jobs:
             }
           }
           $force = '${{ inputs.force }}' -eq 'true'
+          "prev=$prev" >> $env:GITHUB_OUTPUT
           if ($prev -eq $sha -and -not $force) {
             "changed=false" >> $env:GITHUB_OUTPUT
             Write-Host "上游未变化（$sha），跳过构建（如需重建请勾选 force）"
@@ -165,14 +166,62 @@ jobs:
           if ($assets.Count -eq 0) { throw '没有任何可发布的服务端资产' }
 
           $tag = 'server-' + $ver
+
+          # ---- 提交记录（替代旧 update.ps1 的 GitLab API 拉取；无需令牌）
+          $prev = '${{ steps.detect.outputs.prev }}'
+          $raw = if ($prev) {
+            git -C _upstream log --no-merges --date=short --pretty=format:'%ad|%s' "$prev..HEAD"
+          } else {
+            git -C _upstream log --no-merges -n 20 --date=short --pretty=format:'%ad|%s'
+          }
+          $rows = @($raw | Where-Object { $_ -and $_.Trim().Length -gt 0 })
+          $commitCount = $rows.Count
+
+          $sb = New-Object System.Text.StringBuilder
+          $now = (Get-Date).ToUniversalTime().AddHours(8).ToString('yyyy-MM-dd HH:mm:ss')
+          [void]$sb.AppendLine('========================================')
+          [void]$sb.AppendLine('版本: ' + $ver)
+          [void]$sb.AppendLine('更新时间: ' + $now)
+          [void]$sb.AppendLine('累计提交: ' + $commitCount)
+          [void]$sb.AppendLine('方式: 预编译发行包')
+          [void]$sb.AppendLine('Server Build: OK')
+          [void]$sb.AppendLine('GM Tool Build: ' + $(if (Test-Path 'release/ServerS4A21-gmtool-win-x64.zip') { 'OK' } else { '跳过' }))
+          [void]$sb.AppendLine('========================================')
+          [void]$sb.AppendLine('')
+          [void]$sb.AppendLine('更新历史 (北京时间 UTC+8):')
+          [void]$sb.AppendLine('')
+          $lastDate = ''
+          $dateRows = @()
+          foreach ($r in $rows) {
+            $d = ($r -split '\|', 2)[0]
+            $t = ($r -split '\|', 2)[1]
+            if ($d -ne $lastDate) {
+              if ($lastDate -ne '') {
+                [void]$sb.AppendLine('--- ' + $lastDate + ' (' + $dateRows.Count + ' commits) ---')
+                foreach ($x in $dateRows) { [void]$sb.AppendLine('  ' + $x) }
+                [void]$sb.AppendLine('')
+              }
+              $lastDate = $d
+              $dateRows = @()
+            }
+            $dateRows += $t
+          }
+          if ($lastDate -ne '') {
+            [void]$sb.AppendLine('--- ' + $lastDate + ' (' + $dateRows.Count + ' commits) ---')
+            foreach ($x in $dateRows) { [void]$sb.AppendLine('  ' + $x) }
+          }
+          $updateLog = $sb.ToString()
+
           $m = [ordered]@{
-            schema   = 1
-            channel  = 'stable'
-            version  = $ver
-            tag      = $tag
-            commit   = $sha
-            builtAt  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            assets   = $assets
+            schema      = 1
+            channel     = 'stable'
+            version     = $ver
+            tag         = $tag
+            commit      = $sha
+            commitCount = $commitCount
+            builtAt     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            updateLog   = $updateLog
+            assets      = $assets
           }
           $json = $m | ConvertTo-Json -Depth 6
           [IO.File]::WriteAllText((Join-Path (Resolve-Path 'release') 'server-latest.json'), $json,
@@ -218,3 +267,63 @@ jobs:
           }
           Write-Host ("保留版本：" + (($builds | Select-Object -First 3 | ForEach-Object { $_.tagName }) -join ', '))
           exit 0
+
+      - name: Sync mirror to Gitee (CI replaces uploader mode)
+        if: steps.detect.outputs.changed == 'true'
+        shell: pwsh
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ vars.GITEE_MIRROR_REPO || 'c118oder/ServerS4A12.86JP' }}
+        run: |
+          # 上传者模式已下线：镜像同步由 CI 完成。
+          # 需要仓库 Secret GITEE_TOKEN（对 GITEE_REPO 有写权限）；没配就跳过，不阻断发版。
+          if (-not $env:GITEE_TOKEN) {
+            Write-Warning '未配置 Secrets.GITEE_TOKEN，跳过 Gitee 镜像同步'
+            return
+          }
+          try {
+            $ErrorActionPreference = 'Stop'
+            $repo = $env:GITEE_REPO
+            $api = "https://gitee.com/api/v5/repos/$repo/contents"
+            function Put-File([string]$path, [byte[]]$bytes, [string]$msg) {
+              $b64 = [Convert]::ToBase64String($bytes)
+              $url = "$api/$path"
+              $body = @{ access_token=$env:GITEE_TOKEN; content=$b64; message=$msg; branch='main' } | ConvertTo-Json -Compress
+              try {
+                $r = Invoke-RestMethod -Uri $url -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 180 -ErrorAction Stop
+                if ($r -and $r.content) { return }
+              } catch { }
+              $meta = Invoke-RestMethod -Uri "$url?access_token=$env:GITEE_TOKEN" -TimeoutSec 60
+              if (-not $meta.sha) { throw "无法取得远端 $path 的 sha" }
+              $body2 = @{ access_token=$env:GITEE_TOKEN; content=$b64; message=$msg; sha=$meta.sha; branch='main' } | ConvertTo-Json -Compress
+              Invoke-RestMethod -Uri $url -Method Put -Body $body2 -ContentType 'application/json' -TimeoutSec 180 | Out-Null
+            }
+
+            New-Item -ItemType Directory -Force _gitee | Out-Null
+            # _upstream 是 blobless clone，archive 会按需补齐 blob；拿到的是完整源码包。
+            git -C _upstream archive --format=zip HEAD -o _gitee/ServerS4A21-latest.zip
+            if ($LASTEXITCODE -ne 0) { throw '源码打包失败' }
+            $zip = [IO.File]::ReadAllBytes('_gitee/ServerS4A21-latest.zip')
+            $sha = (Get-FileHash '_gitee/ServerS4A21-latest.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
+
+            Put-File 'mirrors/ServerS4A21-latest.zip' $zip 'CI 镜像同步'
+            $now = (Get-Date).ToUniversalTime().AddHours(8).ToString('yyyy-MM-ddTHH:mm:sszzz')
+            $meta = [ordered]@{
+              package      = 'ServerS4A21-latest'
+              release_date = $now
+              sha256       = $sha
+              size_bytes   = $zip.Length
+              download_url = "https://gitee.com/$repo/raw/main/mirrors/ServerS4A21-latest.zip"
+            } | ConvertTo-Json -Compress
+            Put-File 'latest.json' ([Text.Encoding]::UTF8.GetBytes($meta)) 'CI 更新镜像元数据'
+            Write-Host "Gitee 镜像已同步：$repo/mirrors/ServerS4A21-latest.zip"
+
+            # GM 工具包一并同步（存在才推）
+            if (Test-Path 'release/ServerS4A21-gmtool-win-x64.zip') {
+              $gm = [IO.File]::ReadAllBytes('release/ServerS4A21-gmtool-win-x64.zip')
+              Put-File 'mirrors/ServerS4A21-GMTool-latest.zip' $gm 'CI 同步 GM 工具镜像'
+              Write-Host 'Gitee GM 工具镜像已同步'
+            }
+          } catch {
+            Write-Warning "Gitee 镜像同步失败（不影响 Release）：$($_.Exception.Message)"
+          }

@@ -62,6 +62,17 @@ jobs:
           $p = Start-Process -FilePath '_ci/fd/ServerUI.exe' -ArgumentList '--servertest' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Write-Warning "--servertest 失败（退出码 $($p.ExitCode)，网络抖动不作为 CI 阻断）" }
 
+      - name: Gitee mirror reachability (diagnostic)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $repo = '${{ vars.GITEE_MIRROR_REPO }}'
+          if (-not $repo) { Write-Host '未配置 GITEE_MIRROR_REPO，跳过 Gitee 检查'; return }
+          try {
+            $r = Invoke-WebRequest -Uri "https://gitee.com/$repo/raw/main/latest.json" -UseBasicParsing -TimeoutSec 15
+            Write-Host "Gitee 镜像可达：HTTP $($r.StatusCode)"
+          } catch { Write-Warning "Gitee 镜像不可达：$($_.Exception.Message)" }
+
       - name: Upload CI artifact
         uses: actions/upload-artifact@v4
         with:

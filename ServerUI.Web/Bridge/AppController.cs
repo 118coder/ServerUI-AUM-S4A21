@@ -1015,7 +1015,7 @@ internal sealed class AppController
             // 旧逻辑：if (!await CanUpdate()) return; —— 前置检查不通过就不得进入更新流程。
             if (!await CanUpdateAsync().ConfigureAwait(false))
                 return new { ok = false, cancelled = true };
-            _ = TryMirrorUploadAsync();
+            // 上传者模式已下线：镜像同步改由 CI 完成，客户端不再自动上传。
 
             if (ServerAlive())
             {
@@ -1189,7 +1189,7 @@ internal sealed class AppController
         }
         catch { }
 
-        _mirrorTask = ValidateMirrorTokensAsync();
+        // 上传者模式已下线：不再做上传者令牌检测。
         L(">>> 更新前检测镜像源: Gitee / GitHub / Codeberg ...", LInfo);
         try
         {
@@ -1225,6 +1225,8 @@ internal sealed class AppController
 
     private async Task TryMirrorUploadAsync()
     {
+        // v2.30: 上传者模式退役，保留方法壳避免旧调用点编译失败。
+        return;
         await Task.Delay(5000).ConfigureAwait(false);
         // v2.15: 等待令牌校验完成，避免 GitHub API 慢于 5 秒时误判"令牌无法生效"
         if (_mirrorTask != null) { try { await _mirrorTask.ConfigureAwait(false); } catch { } }
