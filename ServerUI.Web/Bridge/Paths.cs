@@ -22,6 +22,10 @@ internal static class Paths
             var over = Environment.GetEnvironmentVariable("AUM_AD_ROOT");
             if (!string.IsNullOrWhiteSpace(over)) return over.TrimEnd('\\', '/');
             var b = Base;
+            // v2.27: exe 本身就在 AUM 根里（...\AUM管理组件\ServerUI.exe）时，Base 就是根，
+            // 不能再往下一层找 "AUM管理组件"：镜像缓存之类误建的嵌套目录会把 Ad 带偏，
+            // 之后就会表现为"服务端版本 v-- / PVF 未找到 / 更新日志打不开"。
+            if (Directory.Exists(Path.Combine(b, "ServerS4A21-AUM"))) return b;
             var sub = Path.Combine(b, "AUM管理组件");
             return Directory.Exists(sub) ? sub : b;
         }

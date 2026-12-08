@@ -102,6 +102,9 @@ internal static class ServerPackage
                 r.Handled = true;
                 r.Ok = true;
                 r.UpToDate = true;
+                // 已是最新也补一次日志：CI 强制重建会换版本号，此时日志里还没有这一条，
+                // 否则玩家看到的更新日志永远停在很久以前。
+                RefreshLogIfMissing(updateLogPath, parsed, log);
                 log?.Invoke("[服务端更新] 已是发行包最新版本 " + parsed.Version + "（commit " + parsed.Commit + "）");
                 return r;
             }
@@ -333,6 +336,20 @@ internal static class ServerPackage
             Directory.CreateDirectory(Path.GetDirectoryName(dst));
             File.Copy(f, dst, true);
         }
+    }
+
+    /// <summary>日志里还没有这一版的信息时补写一条（用于"已是最新版"的分支）。</summary>
+    private static void RefreshLogIfMissing(string path, Manifest parsed, Action<string> log)
+    {
+        if (string.IsNullOrWhiteSpace(parsed.UpdateLog) || string.IsNullOrEmpty(path)) return;
+        try
+        {
+            var current = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : "";
+            if (current.IndexOf(parsed.Version, StringComparison.OrdinalIgnoreCase) >= 0) return;
+            WriteUpdateLog(path, parsed.UpdateLog);
+            log?.Invoke("[服务端更新] 更新日志已补写 " + path);
+        }
+        catch { /* 日志写失败不影响更新本身 */ }
     }
 
     /// <summary>新日志置顶 + 旧内容保留；总大小封顶 512 KB，避免无限增长。</summary>

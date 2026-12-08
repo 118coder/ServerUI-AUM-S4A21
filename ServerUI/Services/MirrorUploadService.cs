@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -18,6 +18,21 @@ public class MirrorUploadService
     const string GitGudZip = "https://gitgud.io/api/v4/projects/rewio%2FServerS4A21/repository/archive.zip?sha=master";
     const int LockTimeout = 600;
     const int MaxRetry = 3;
+
+    /// <summary>
+    /// v2.27: AUM 数据根目录。
+    /// 旧实现直接拼 BaseDirectory + "AUM管理组件"，exe 本身就在 AUM管理组件 里时
+    /// 会生成 "AUM管理组件\AUM管理组件\latest"，而 Paths.Ad 又会把这个嵌套目录
+    /// 当成新的根 —— 之后"服务端版本 v--、PVF 未找到、更新日志打不开"全来了。
+    /// 这里先看 Base 是不是已经是 AUM管理组件，再决定要不要往下拼。
+    /// </summary>
+    internal static string AumRootDir()
+    {
+        var b = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+        if (string.Equals(Path.GetFileName(b), "AUM管理组件", StringComparison.OrdinalIgnoreCase))
+            return b;
+        return Path.Combine(b, "AUM管理组件");
+    }
 
     static class BeijingTime
     {
@@ -245,7 +260,7 @@ public class MirrorUploadService
 
             try
             {
-                var latestDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AUM管理组件", "latest");
+                var latestDir = Path.Combine(AumRootDir(), "latest");
                 if (!Directory.Exists(latestDir)) Directory.CreateDirectory(latestDir);
                 File.WriteAllBytes(Path.Combine(latestDir, "ServerS4A21-latest.zip"), zip);
                 OutputReceived?.Invoke("[镜像] 已更新本地缓存 ServerS4A21-latest.zip");
@@ -325,7 +340,7 @@ public class MirrorUploadService
 
                     // v1.922: latest.json 兼容双系列 — 顶层=当前(S4A21)；
                     // 同时写入 s4a21 / s4a12 两个完整区块(S4A12 哈希由本地 latest 缓存推算，便于旧版 S4A12-AUM 校验)
-                    var latestCacheDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AUM管理组件", "latest");
+                    var latestCacheDir = Path.Combine(AumRootDir(), "latest");
 
                     object s4a12Block = null;
                     var s4a12ZipPath = Path.Combine(latestCacheDir, "ServerS4A12-latest.zip");
@@ -518,7 +533,7 @@ public class MirrorUploadService
 
             try
             {
-                var latestDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AUM管理组件", "latest");
+                var latestDir = Path.Combine(AumRootDir(), "latest");
                 if (!Directory.Exists(latestDir)) Directory.CreateDirectory(latestDir);
                 File.WriteAllBytes(Path.Combine(latestDir, "ServerS4A21-GMTool-latest.zip"), gmZip);
             }
