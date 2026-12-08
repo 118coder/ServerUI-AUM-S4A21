@@ -60,7 +60,7 @@ jobs:
           # GitLab(GitGud/Gitee) 用 oauth2:<token>；GitHub 用 x-access-token:<token>
           $user = if ($u.Host -match 'gitgud|gitlab|gitee') { 'oauth2' } else { 'x-access-token' }
           $auth = "https://${user}:$env:TOKEN@$($u.Host)$($u.PathAndQuery)"
-          git clone --filter=blob:none $auth _upstream
+          git -c core.autocrlf=false -c core.eol=lf clone --filter=blob:none $auth _upstream
           $sha = (git -C _upstream rev-parse --short=8 HEAD).Trim()
           "sha=$sha" >> $env:GITHUB_OUTPUT
           Write-Host "上游 commit：$sha"
@@ -87,6 +87,54 @@ jobs:
           } else {
             "changed=true" >> $env:GITHUB_OUTPUT
             Write-Host "检测到新提交：$prev → $sha"
+          }
+
+      - name: Normalize sources (LF) + schema compare patch
+        if: steps.detect.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          # 上游 .cs 里的逐字字符串直接决定 SQLite 里保存的建表 SQL 文本。
+          # Windows runner 默认把 checkout 转成 CRLF，会让"新编译的程序"和"旧数据库"
+          # 里的 schema 文本对不上，服务端会在打开拍卖库时抛异常直接退出。
+          $files = Get-ChildItem -Path _upstream -Recurse -File -Include *.cs
+          $converted = 0
+          foreach ($f in $files) {
+            $t = [IO.File]::ReadAllText($f.FullName)
+            if ($t.Contains("`r`n")) {
+              [IO.File]::WriteAllText($f.FullName, $t.Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
+              $converted++
+            }
+          }
+          Write-Host "CRLF -> LF: $converted / $($files.Count) 个 .cs"
+
+          # 再加一层保险：FeatureDatabaseBootstrap 用原始 SQL 文本做 SetEquals 比较，
+          # 对换行/缩进差异零容忍。这里把它改成比较前先归一化空白。
+          $target = Get-ChildItem -Path _upstream -Recurse -File -Filter 'FeatureDatabaseBootstrap.cs' |
+                    Select-Object -First 1
+          if (-not $target) { throw '上游找不到 FeatureDatabaseBootstrap.cs' }
+          $orig = [IO.File]::ReadAllText($target.FullName)
+          if ($orig -match 'NormalizeSql') {
+            Write-Host 'schema 比较补丁已存在，跳过'
+          } else {
+            $lines = @(
+              'static string NormalizeSql(string sql)',
+              '            => string.Join(" ", sql.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));',
+              '        var expected = schema.Split('';'', StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim())',
+              '            .Where(s => s.StartsWith("CREATE ", StringComparison.Ordinal)).Select(NormalizeSql).ToHashSet(StringComparer.Ordinal);',
+              '        expected.Add(NormalizeSql(metadata));',
+              '        check.CommandText = "SELECT sql FROM sqlite_master WHERE name NOT LIKE ''sqlite_%'';";',
+              '        var actual = new HashSet<string>(StringComparer.Ordinal);',
+              '        using (var reader = check.ExecuteReader()) while (reader.Read()) actual.Add(NormalizeSql(reader.GetString(0)));',
+              '        if (!actual.SetEquals(expected)) throw new InvalidDataException("Feature database schema mismatch.");'
+            )
+            $pattern = '(?s)var expected = schema\.Split.*?throw new InvalidDataException\("Feature database schema mismatch\."\);'
+            $patched = [regex]::Replace($orig, $pattern, ($lines -join "`n"))
+            if ($patched -eq $orig) {
+              Write-Warning 'schema 比较补丁未命中（上游可能改过该文件），本次仅依赖 LF 归一化'
+            } else {
+              [IO.File]::WriteAllText($target.FullName, $patched, (New-Object Text.UTF8Encoding($false)))
+              Write-Host '已打入 schema 比较补丁'
+            }
           }
 
       - name: Publish server
