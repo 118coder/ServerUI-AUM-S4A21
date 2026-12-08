@@ -63,6 +63,13 @@ internal static class ServerPackageTests
             var gmExe = Path.Combine(gm, "publish", "DfoGmTool.exe");
             Check(ref pass, ref fail, "GM 工具已安装", File.Exists(gmExe),
                 File.Exists(gmExe) ? "ok" : "(missing)");
+
+            // 再跑一次：标记里 commit + 版本都匹配时必须判定"已是最新"（不应重复下载）
+            var again = ServerPackage.TryUpdateAsync(
+                dist, gm, m => Console.WriteLine("[log2] " + m), null, cts.Token, logPath)
+                .GetAwaiter().GetResult();
+            Check(ref pass, ref fail, "二次运行判定已是最新", again.Handled && again.Ok && again.UpToDate,
+                "handled=" + again.Handled + " ok=" + again.Ok + " upToDate=" + again.UpToDate);
         }
         catch (Exception ex)
         {

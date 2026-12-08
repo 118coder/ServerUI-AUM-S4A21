@@ -46,7 +46,7 @@ const SUB = {
 
 // ------------------------------------------------------------------ 全局状态
 const state = {
-  version: '2.25',
+  version: '2.26',
   theme: 'dark',
   page: 'dash',
   mode: 'full',

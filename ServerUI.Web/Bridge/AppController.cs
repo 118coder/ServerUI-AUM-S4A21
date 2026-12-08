@@ -20,7 +20,7 @@ namespace ServerUI.Web.Bridge;
 /// </summary>
 internal sealed class AppController
 {
-    internal const string Version = "2.25";
+    internal const string Version = "2.26";
 
     // ---- 日志等级（对应旧 Lg 的 Color 语义；前端按 §6.4 配色） ----
     internal const string LDefault = "default";     // (240,240,245)
@@ -444,12 +444,18 @@ internal sealed class AppController
             L("    2) 端口被残留进程占用 → 管理器已在启动前自动清理残留，仍失败请重启电脑", LError);
             L("    3) CET 兼容问题 → 启动链路已自动注入 DOTNET_EnableCET=0，仍失败请看【疑难杂症解惑】页", LError);
             L("    4) DfoServer.exe 缺失（未完成更新）→ 先执行一次【开始更新】", LError);
+            var tail = ServerStderrTail(8);
+            if (!string.IsNullOrEmpty(tail))
+            {
+                L("    服务端错误输出（server-stderr.log 末尾）：", LError);
+                foreach (var ln in tail.Split('\n')) L("      " + ln, LError);
+            }
         }
 
         // 上次更新信息（从 更新日志.txt 读取，走服务内缓存）
         var luText = LastUpdateText(out var luLevel);
 
-        var version = "2.25";
+        var version = "2.26";
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         var snapshot = BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -487,6 +493,29 @@ internal sealed class AppController
         };
     }
 
+    /// <summary>
+    /// v2.26：读服务端 stderr 尾部（由启动脚本重定向到 server-stderr.log）。
+    /// 未处理异常（如数据库 schema 不兼容）只出现在这里，控制台是隐藏的，不看这个就只能猜。
+    /// </summary>
+    private string ServerStderrTail(int maxLines)
+    {
+        try
+        {
+            var p = Server.StderrLogPath ?? Path.Combine(Paths.ServerRoot, "server-stderr.log");
+            if (!File.Exists(p)) return "";
+            var lines = File.ReadAllLines(p)
+                .Select(x => x.TrimEnd())
+                .Where(x => x.Trim().Length > 0)
+                .ToList();
+            if (lines.Count == 0) return "";
+            var take = lines.Skip(Math.Max(0, lines.Count - maxLines)).ToList();
+            for (var i = 0; i < take.Count; i++)
+                if (take[i].Length > 300) take[i] = take[i].Substring(0, 300) + " ...";
+            return string.Join("\n", take);
+        }
+        catch { return ""; }
+    }
+
     /// <summary>读取 更新日志.txt 推断上次更新版本（只读，带服务内缓存）。</summary>
     private string LastUpdateText(out string level)
     {
@@ -522,7 +551,7 @@ internal sealed class AppController
         else { stText = "● 未运行"; stLevel = LError; }
 
         var luText = LastUpdateText(out var luLevel);
-        var version = "2.25";
+        var version = "2.26";
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         return BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -992,7 +1021,7 @@ internal sealed class AppController
                     Paths.DistDir, Paths.GmToolDir,
                     m => L(m, LSecondary),
                     (p, label) => { SetProgress(p, true); if (!string.IsNullOrEmpty(label)) L(">>> [服务端更新] " + label, LSecondary); },
-                    pkgCts.Token).ConfigureAwait(false);
+                    pkgCts.Token, Paths.UpdateLogFile).ConfigureAwait(false);
 
                 if (pkg.Handled && pkg.Ok)
                 {

@@ -90,8 +90,14 @@ internal static class ServerPackage
 
             var marker = Path.Combine(distDir, MarkerName);
             var local = ReadMarker(marker);
-            if (!string.IsNullOrEmpty(local) &&
-                string.Equals(local.Trim(), parsed.Commit, StringComparison.OrdinalIgnoreCase))
+            // 必须 commit + 版本都一致才算最新：
+            // CI 用 --force 重建（上游 commit 不变、只是重新编译）时，版本号会变，
+            // 只比 commit 会让客户端永远卡在旧包上，修好的二进制到不了玩家手里。
+            var localCommit = MarkerLine(local, 0);
+            var localVersion = MarkerLine(local, 1);
+            if (!string.IsNullOrEmpty(localCommit) &&
+                string.Equals(localCommit, parsed.Commit, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(localVersion, parsed.Version, StringComparison.OrdinalIgnoreCase))
             {
                 r.Handled = true;
                 r.Ok = true;
@@ -146,6 +152,13 @@ internal static class ServerPackage
 
                 File.WriteAllText(marker, parsed.Commit + "\r\n" + parsed.Version + "\r\n",
                     new UTF8Encoding(false));
+
+                // 更新日志（CI 用 git log 生成）：置顶写入，旧内容保留
+                if (!string.IsNullOrWhiteSpace(parsed.UpdateLog) && !string.IsNullOrEmpty(updateLogPath))
+                {
+                    WriteUpdateLog(updateLogPath, parsed.UpdateLog);
+                    log?.Invoke("[服务端更新] 更新日志已写入 " + updateLogPath);
+                }
 
                 progress?.Invoke(100, "服务端发行包更新完成");
                 log?.Invoke("[服务端更新] 完成：" + parsed.Version + "（已跳过 Data / Pvf / *.db / *.pvf）");
@@ -346,5 +359,13 @@ internal static class ServerPackage
     {
         try { return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null; }
         catch { return null; }
+    }
+
+    /// <summary>取标记文件第 n 行（0=commit，1=版本）；缺失返回空串。</summary>
+    private static string MarkerLine(string markerText, int index)
+    {
+        if (string.IsNullOrEmpty(markerText)) return "";
+        var parts = markerText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        return index < parts.Length ? parts[index].Trim() : "";
     }
 }
