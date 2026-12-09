@@ -13,8 +13,8 @@ import { openModal } from './ui/modal.js';
 import { initRouter, register, go, currentPage } from './router.js';
 import { renderDash, applyStatus } from './pages/dash.js';
 import { renderArchive, archiveDrop, refreshArchiveIfActive } from './pages/archive.js';
-import { renderDll, refreshDllIfActive } from './pages/dll.js';
-import { renderSettings } from './pages/settings.js';
+import { refreshDllIfActive } from './pages/dll.js';
+import { renderMod, refreshModIfActive } from './pages/mod.js';import { renderSettings } from './pages/settings.js';
 import { renderTime } from './pages/time.js';
 import { renderHelp } from './pages/help.js';
 import { renderTsh } from './pages/tsh.js';
@@ -27,7 +27,7 @@ import { initMode, initModeGetter } from './ui/mode.js';
 const NAV = [
   { id: 'dash', text: '开始', icon: 'gauge' },
   { id: 'archive', text: '存档管理', icon: 'archive' },
-  { id: 'dll', text: 'DLL扩展', icon: 'dll' },
+  { id: 'mod', text: '扩展管理', icon: 'dll' },
   { id: 'time', text: '调整系统时间', icon: 'clock', phase: 'Phase 3', note: '时间页（自绘日期时间选择器）尚未实现' },
   { id: 'settings', text: '设置与关于', icon: 'setting', phase: 'Phase 3', note: '设置与关于页尚未实现' },
   { id: 'help', text: '使用说明', icon: 'help', phase: 'Phase 3', note: '使用说明页尚未实现' },
@@ -37,6 +37,7 @@ const NAV = [
 const SUB = {
   dash: '服务端与游戏的一键控制台 · 常用操作都集中在这里',
   archive: '切换、备份与导入导出存档 · 双击列表换挡，拖动 .db 到窗口也能换',
+  mod: '扩展管理：统一 ZIP 合集 MOD + DLL 插件（DLL 已并入本页）',
   dll: '客户端补丁挂载 · 勾选即写入 GameGaurd.ini 的 [Plugins] 列表（顺序生效）',
   time: '本机时间校准与 NTP 同步',
   settings: '外观、路径与版本信息',
@@ -397,8 +398,13 @@ function wirePushes() {
     logPanel && logPanel.append('secondary', '>>> [存档] 数据已变化');
   });
   on('dll.changed', () => {
-    if (currentPage() === 'dll') { refreshDllIfActive(); return; }
+    // DLL 已并入「扩展管理」页：当前在该页时刷新内嵌 DLL 标签
+    if (currentPage() === 'mod') { refreshDllIfActive(); return; }
     logPanel && logPanel.append('secondary', '>>> [DLL扩展] 配置已变化');
+  });
+  on('mod.changed', () => {
+    if (currentPage() === 'mod') { refreshModIfActive(); return; }
+    logPanel && logPanel.append('secondary', '>>> [MOD] 运行方案已变化');
   });
 }
 
@@ -454,7 +460,7 @@ async function boot() {
 
   register('dash', { render: renderDash });
   register('archive', { render: renderArchive });
-  register('dll', { render: renderDll });
+  register('mod', { render: renderMod });
   register('settings', { render: renderSettings });
   register('time', { render: renderTime });
   register('help', { render: renderHelp });
@@ -462,7 +468,7 @@ async function boot() {
   register('mini', { render: renderMini });
   register('classic', { render: renderClassic });
   for (const item of NAV) {
-    if (item.id === 'dash' || item.id === 'archive' || item.id === 'dll') continue;
+    if (item.id === 'dash' || item.id === 'archive' || item.id === 'dll' || item.id === 'mod') continue;
     if (item.id === 'settings' || item.id === 'time' || item.id === 'help' || item.id === 'tsh') continue;
     register(item.id, {
       render: renderPlaceholder({

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "kind": "mod",
+  "id": "aum.sample.seria-shop.coraljelly",
+  "name": "赛丽亚商店·第三页加入珊瑚果冻(500金币)",
+  "description": "把珊瑚果冻(物品ID 1059)加入赛丽亚商店(itemshop/(r)EquipmentShop7.shp，商店ID 15)的第 3 页『其他』，并将售价 [price] 设为 500 金币。",
+  "version": "1.1.0",
+  "dependencies": []
+}

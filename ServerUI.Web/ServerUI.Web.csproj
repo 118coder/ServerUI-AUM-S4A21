@@ -50,6 +50,11 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>
 
+  <!-- PVF 读写：复用服务端仓库自带的 PvfLib（MOD 合并 / 齿轮参数改写） -->
+  <ItemGroup>
+    <ProjectReference Include="..\ServerS4A21-AUM\Tool\PvfLib\PvfLib.csproj" />
+  </ItemGroup>
+
   <!-- web\ 目录不打进 None 输出（它只以嵌入 zip 的形式随 exe 发布） -->
   <ItemGroup>
     <None Remove="web\**\*" />

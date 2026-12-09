@@ -21,6 +21,7 @@ internal interface IUi
     void Status(object payload);
     void ArchiveChanged();
     void DllChanged();
+    void ModChanged();
     void ThemeChanged(string theme);
     void FlushNow();
 }
@@ -291,6 +292,7 @@ internal sealed class NativeBridge : IUi
 
     public void ArchiveChanged() => Push("archive.changed", new { });
     public void DllChanged() => Push("dll.changed", new { });
+    public void ModChanged() => Push("mod.changed", new { });
     public void ThemeChanged(string theme)
     {
         Push("theme.changed", new { theme });

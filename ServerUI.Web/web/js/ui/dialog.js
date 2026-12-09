@@ -10,6 +10,27 @@ import { openModal } from './modal.js';
 const queue = [];
 let showing = false;
 
+/**
+ * 把宿主下发的按钮规范化为 openModal 需要的 {text,value,primary,kind} 对象。
+ * 宿主 AskAsync 下发的是字符串数组 + labels:{yes,no,ok,cancel}，
+ * 直接丢给 openModal 会因缺少 text/value 出现「空白按钮」。这里统一转换。
+ */
+function normalizeButtons(raw, labels) {
+  const map = labels || {};
+  const defaults = { yes: '是', no: '否', ok: '确定', cancel: '取消' };
+  const labelOf = (v) => map[v] || defaults[v] || String(v);
+  if (!raw || !raw.length) return [{ text: '确定', value: 'ok', primary: true }];
+  if (typeof raw[0] === 'string') {
+    return raw.map((v) => ({
+      text: labelOf(v),
+      value: v,
+      primary: v === 'yes' || v === 'ok',
+      kind: v === 'cancel' ? '' : '',
+    }));
+  }
+  return raw;
+}
+
 function next() {
   if (showing || queue.length === 0) return;
   showing = true;
@@ -18,7 +39,7 @@ function next() {
     title: ask.title || '提示',
     text: ask.text || '',
     level: ask.level || 'info',
-    buttons: ask.buttons && ask.buttons.length ? ask.buttons : [{ text: '确定', value: 'ok', primary: true }],
+    buttons: normalizeButtons(ask.buttons, ask.labels),
     input: ask.input || null,
   };
   openModal(opt).then(res => {
@@ -42,6 +63,7 @@ export function handleAsk(payload) {
     text: payload.text,
     level: payload.level,
     buttons: payload.buttons,
+    labels: payload.labels,
     input: payload.input,
   });
   next();

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "mod",
+  "id": "aum.sample.seria-shop.anton",
+  "name": "安徒恩最低开团人数(齿轮参数示例)",
+  "description": "演示 pvfParameters 齿轮参数：修改 etc/raid/anton.etc 的 [RAID START MINIMUM MEMBER]。",
+  "version": "1.1.0",
+  "dependencies": [],
+  "pvfParameters": [
+    {
+      "id": "anton-min",
+      "label": "安徒恩最低开团人数",
+      "path": "etc/raid/anton.etc",
+      "tag": "[RAID START MINIMUM MEMBER]",
+      "min": 1,
+      "max": 10,
+      "default": 5
+    }
+  ]
+}
