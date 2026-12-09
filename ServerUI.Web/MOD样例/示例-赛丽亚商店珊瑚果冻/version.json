@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "kind": "collection",
+  "id": "aum.sample.seria-shop",
+  "name": "赛丽亚商店·珊瑚果冻 示例",
+  "description": "示例合集：在赛丽亚商店第三页(其他)加入珊瑚果冻(1059)，售价 500 金币；并保留齿轮参数示例(安徒恩最低开团人数)。",
+  "version": "1.1.0",
+  "author": "AUM",
+  "moduleOrder": ["aum.sample.seria-shop.coraljelly", "aum.sample.seria-shop.anton"]
+}

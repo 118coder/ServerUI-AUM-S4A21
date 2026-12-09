@@ -1,0 +1,144 @@
+/* ==========================================================================
+   mod.css — MOD 管理页（统一 ZIP 合集体系）
+   复用 dll.css 的页头/卡片/操作行/状态行；这里只补合集块与子项行的网格。
+   ========================================================================== */
+
+.mod-scroll { padding-right: 4px; }
+
+/* 扩展管理：标签页 + 双宿主（MOD 合集 / DLL 插件） */
+.mod-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+  margin: 2px 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.mod-tab {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+.mod-tab:hover { color: var(--text); background: var(--surface-3); }
+.mod-tab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+.mod-host { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.mod-inner-head { padding-top: 0; margin-bottom: 4px; }
+/* 合并后隐藏内层重复标题（保留其操作按钮） */
+.mod-inner-head .ph-text,
+.mod-tab-dll .page-head .ph-text { display: none; }
+
+.mod-collection {
+  border: 1px solid var(--border);
+  border-radius: var(--r-card, 10px);
+  margin: 8px 0;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.mod-col-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--border);
+}
+.mod-col-name { font-weight: 700; font-size: 13px; color: var(--text); }
+.mod-col-meta { font-size: 11px; color: var(--muted); }
+.mod-col-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.mod-col-badge.ok { color: var(--success); border-color: var(--success); }
+.mod-col-badge.bad { color: var(--danger); border-color: var(--danger); }
+.mod-col-desc { padding: 6px 12px 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
+
+.mod-issue { padding: 3px 12px; font-size: 11px; line-height: 1.5; }
+.mod-issue.blocker { color: var(--danger); }
+.mod-issue.major { color: var(--warning); }
+.mod-issue.minor { color: var(--muted); }
+
+/* 子项行：手柄 / 序号 / 开关 / 名称 / 类型 / 版本 / 说明 / 齿轮 */
+.mod-mods { display: flex; flex-direction: column; }
+.mod-row {
+  display: grid;
+  grid-template-columns: 28px 26px 48px minmax(150px, 1.4fr) 104px 72px minmax(120px, 2fr) 84px;
+  align-items: center;
+  column-gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  position: relative;
+}
+.mod-row:last-child { border-bottom: none; }
+.mod-row:hover { background: var(--surface-3); }
+.mod-row.blocked { opacity: .72; }
+/* 拖拽中的行 */
+.mod-row.dragging {
+  z-index: 3;
+  background: var(--surface-3);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .45);
+  opacity: .96;
+}
+/* 插入线 */
+.mod-row.drop-before::before,
+.mod-row.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; height: 2px;
+  background: var(--primary);
+  pointer-events: none;
+  z-index: 4;
+}
+.mod-row.drop-before::before { top: -1px; }
+.mod-row.drop-after::after { bottom: -1px; }
+body.mod-dragging, body.mod-dragging * { cursor: grabbing !important; user-select: none !important; }
+
+.mod-grip {
+  width: 28px; height: 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted); line-height: 1; cursor: grab; user-select: none;
+  touch-action: none; border-radius: var(--r-input);
+}
+.mod-grip svg { width: 14px; height: 14px; }
+.mod-grip:hover { color: var(--text); background: var(--surface-3); }
+.mod-grip:active { cursor: grabbing; }
+.mod-ord {
+  font-size: 11px; color: var(--faint); text-align: center;
+  font-variant-numeric: tabular-nums; user-select: none;
+}
+.mod-ctl { display: flex; align-items: center; }
+.mod-ctl .switch { width: 40px; }
+.mod-name { font-weight: 700; font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mod-type {
+  font-size: 10.5px; color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  border-radius: 999px; padding: 1px 7px; justify-self: start;
+}
+.mod-ver { font-size: 11px; color: var(--muted); }
+.mod-desc { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mod-desc.blocked { color: var(--danger); }
+.mod-act { display: flex; justify-content: flex-end; gap: 6px; }
+
+.mod-empty { padding: 34px 14px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.9; white-space: pre-line; }
+
+/* 齿轮参数弹窗 */
+.mod-param-row { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+.mod-param-label { flex: 1 1 auto; font-size: 12.5px; color: var(--text); }
+.mod-param-tag { display: block; font-size: 10.5px; color: var(--faint); margin-top: 2px; }
+.mod-param-input {
+  width: 110px;
+  padding: 5px 8px;
+  background: var(--surface-1, #12141a);
+  border: 1px solid var(--border);
+  border-radius: var(--r-input, 6px);
+  color: var(--text);
+  font-size: 13px;
+}

@@ -81,6 +81,18 @@ internal static class Paths
     public static string SdkDir => Path.Combine(Ad, "dotnet-sdk");
     public static string SdkInstaller => Path.Combine(SdkDir, "dotnet-sdk-10.0.302-win-x64.exe");
 
+    // ---------------- MOD 扩展体系（统一 ZIP 合集格式） ----------------
+    /// <summary>MOD 压缩包目录（作者提供的合集 ZIP 放这里，不解压）。</summary>
+    public static string ModDir => Path.Combine(Ad, "MOD");
+    /// <summary>MOD 构建产物目录（合并后的运行方案、备份）。</summary>
+    public static string ModRuntimeDir => Path.Combine(Ad, "MOD运行时");
+    /// <summary>合并后的服务端/客户端 PVF（PVF_ARCHIVE_PATH 指向它）。</summary>
+    public static string ModRuntimePvf => Path.Combine(ModRuntimeDir, "Script.pvf");
+    /// <summary>构建清单（记录本次应用了哪些 MOD、复制/备份了哪些文件）。</summary>
+    public static string ModBuildManifest => Path.Combine(ModRuntimeDir, "build.json");
+    /// <summary>MOD 运行时备份目录（客户端 Script.pvf、dstr.txt 等）。</summary>
+    public static string ModBackupDir => Path.Combine(ModRuntimeDir, "备份");
+
     public static string UpdateLogFile => Path.Combine(Ad, "更新日志.txt");
     public static string RunningLogFile => Path.Combine(Ad, "运行日志.txt");
     public static string GameGaurdIni => Path.Combine(Gr, "GameGaurd.ini");

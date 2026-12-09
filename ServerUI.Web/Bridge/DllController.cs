@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using ServerUI;
 
 namespace ServerUI.Web.Bridge;
@@ -46,6 +47,41 @@ internal sealed class DllController
 
     private static bool IsGameNative(string file)
         => file.Equals("GameNative.dll", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>读取当前 MOD 运行方案携带的 DLL（来自 ModBuildManifest.DllPlugins，且方案 active）。</summary>
+    /// <remarks>
+    /// DLL 扩展页与 MOD 扩展合并后，GameGaurd.ini 的 [Plugins] 必须由“唯一写入方”重建：
+    /// 受管插件 + 自定义扩展 + MOD 携带的 DLL 一起写。否则两边各自 copy/重写会互相覆盖（冲突）。
+    /// </remarks>
+    internal static List<string> LoadModDlls()
+    {
+        var list = new List<string>();
+        try
+        {
+            var p = Paths.ModBuildManifest;
+            if (!File.Exists(p)) return list;
+            using var doc = JsonDocument.Parse(File.ReadAllText(p));
+            var r = doc.RootElement;
+            bool active = false;
+            if (r.TryGetProperty("Active", out var ae))
+                active = ae.ValueKind == JsonValueKind.True;
+            else if (r.TryGetProperty("active", out var ae2))
+                active = ae2.ValueKind == JsonValueKind.True;
+            if (!active) return list;
+
+            JsonElement arr;
+            if (!r.TryGetProperty("DllPlugins", out arr) && !r.TryGetProperty("dllPlugins", out arr)) return list;
+            if (arr.ValueKind != JsonValueKind.Array) return list;
+            foreach (var e in arr.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.String) continue;
+                var f = e.GetString();
+                if (!string.IsNullOrWhiteSpace(f) && !list.Contains(f, StringComparer.OrdinalIgnoreCase)) list.Add(f);
+            }
+        }
+        catch { }
+        return list;
+    }
 
     private static string GameRootFile(string file) => Path.Combine(Paths.Gr, file);
 
@@ -167,10 +203,25 @@ internal sealed class DllController
             });
         }
 
+        var mod = new List<object>();
+        foreach (var f in LoadModDlls())
+        {
+            mod.Add(new
+            {
+                file = f,
+                name = Path.GetFileNameWithoutExtension(f),
+                on = true,
+                fromMod = true,
+                exists = File.Exists(GameRootFile(f))
+            });
+        }
+
         var status = !installed
             ? "未安装 DLL 扩展：游戏根目录未发现补丁文件，请先点击【新DLL安装】"
             : "受管插件已启用 " + onManaged + " / " + DllPlugins.Length
-              + " · 自定义扩展 已勾选 " + onCustom + " / " + custom.Count + " → GameGaurd.ini";
+              + " · 自定义扩展 已勾选 " + onCustom + " / " + custom.Count
+              + (mod.Count > 0 ? " · MOD 携带 DLL " + mod.Count + " 个（随 MOD 启用）" : "")
+              + " → GameGaurd.ini";
 
         return new
         {
@@ -181,6 +232,7 @@ internal sealed class DllController
             iniExists = File.Exists(iniPath),
             managed,
             custom,
+            mod,
             managedOrder = _managedOrder,
             customOrder = _customOrder,
             status
@@ -203,6 +255,27 @@ internal sealed class DllController
         }
         if (customOrder != null && customOrder.Count > 0) _customOrder.Clear();
         if (customOrder != null) _customOrder.AddRange(customOrder);
+        return State();
+    }
+
+    /// <summary>
+    /// 单一真值重写 [Plugins]：受管（GameNative 恒在）+ 当前自定义勾选 + MOD 携带 DLL。
+    /// MOD 构建/清除后调用；DLL 页 Apply 也走同一套追加逻辑，避免两边互相覆盖。
+    /// </summary>
+    public object SyncModPlugins()
+    {
+        try
+        {
+            State(); // 确保 _managedOrder / _customOrder 已初始化
+            var present = IniSetFromIni();
+            var enabled = _managedOrder.Where(f => IsGameNative(f) || present.Contains(f)).ToList();
+            var custom = _customOrder.Where(f => !IsManaged(f) && present.Contains(f)).ToList();
+            var modDlls = LoadModDlls();
+            foreach (var f in modDlls)
+                if (!custom.Contains(f, StringComparer.OrdinalIgnoreCase)) custom.Add(f);
+            WritePatchIni(Paths.GameGaurdIni, enabled, custom);
+        }
+        catch { }
         return State();
     }
 
@@ -259,6 +332,11 @@ internal sealed class DllController
         foreach (var f in _customOrder)
             if (customOn != null && customOn.Contains(f, StringComparer.OrdinalIgnoreCase))
                 custom.Add(f);
+
+        // MOD 携带的 DLL：只要运行方案仍 active，就始终并入 [Plugins]（避免被 DLL 页 Apply 覆盖掉）
+        var modDlls = LoadModDlls();
+        foreach (var f in modDlls)
+            if (!custom.Contains(f, StringComparer.OrdinalIgnoreCase)) custom.Add(f);
 
         var loaderInstalled = File.Exists(Path.Combine(Paths.Gr, "GameGaurd.dll"))
             || File.Exists(Path.Combine(Paths.Gr, "az.dll"));

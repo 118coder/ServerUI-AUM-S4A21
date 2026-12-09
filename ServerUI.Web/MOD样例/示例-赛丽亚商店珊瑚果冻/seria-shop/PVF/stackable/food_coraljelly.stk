@@ -1,0 +1,37 @@
+
+[name]
+`珊瑚果冻` 
+[grade]
+20 
+[attach type]
+`[free]` 
+[rarity]
+1 
+[weight]
+20 
+[usable job]
+`[all]` 
+[/usable job]
+
+[minimum level]
+22 
+[stack limit]
+1000 
+[icon]
+`Item/stackable/consumption.img` 1 
+[field image]
+`Item/FieldImage.img` 21 
+[stackable type]
+`[waste]` 4 
+[item group name]
+`animal stuff` 
+[price]
+500 
+[cool time]
+10000 
+[cooltime group]
+0 
+[move wav]
+`FOOD_TOUCH` 
+[hp recovery]
+`+` 600 1000 `myself` 

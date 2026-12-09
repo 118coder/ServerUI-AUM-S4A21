@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
+using ServerUI.Web.Bridge.Mod;
 
 namespace ServerUI.Web.Bridge;
 
@@ -16,6 +17,7 @@ internal sealed class Commands
     public AppController App { get; }
     public ArchiveController Archive { get; }
     public DllController Dll { get; }
+    public ModController Mod { get; }
     public TimeController Time { get; }
 
     /// <summary>窗口壳操作（drag/minimize/toggleMaximize/close/quit/navigated）。MainWindow 注入。</summary>
@@ -41,6 +43,7 @@ internal sealed class Commands
         };
         Archive = new ArchiveController(ui, App);
         Dll = new DllController(ui);
+        Mod = new ModController(ui, () => App.ServerAlive(), Dll);
         Time = new TimeController(ui);
     }
 
@@ -205,6 +208,32 @@ internal sealed class Commands
             case "dll.setOrder":
                 return Dll.SetOrder(a.StrList("managedOrder"), a.StrList("customOrder"));
 
+            // ---------------------------------------------------- MOD 扩展（统一 ZIP 合集）
+            case "mod.state":
+                return Mod.State();
+            case "mod.detail":
+                return Mod.Detail(a.Str("id"));
+            case "mod.refresh":
+                return Mod.State();
+            case "mod.setEnabled":
+                return Mod.SetEnabled(a.Str("id"), a.Bool("on"));
+            case "mod.setOrder":
+                return Mod.SetOrder(a.Str("collectionId"), a.StrList("order"));
+            case "mod.saveParams":
+                return Mod.SaveParams(a.Str("id"), a.StrMap("values"));
+            case "mod.readParams":
+                return Mod.ReadParams(a.Str("id"));
+            case "mod.build":
+                return Deferred.Of(() => System.Threading.Tasks.Task.Run(() => Mod.Build()));
+            case "mod.clear":
+                return Deferred.Of(() => System.Threading.Tasks.Task.Run(() => Mod.Clear()));
+            case "mod.import":
+                return Mod.Import(a.Str("path"));
+            case "mod.delete":
+                return Mod.Delete(a.Str("file"));
+            case "mod.openDir":
+                return Mod.OpenDir();
+
             // ---------------------------------------------------- 时间
             case "time.get":
                 return Time.Get();
@@ -364,5 +393,18 @@ internal readonly struct Args
             }
         }
         return list;
+    }
+
+    /// <summary>读字符串字典（用于 MOD 齿轮参数 id→value）。</summary>
+    public Dictionary<string, string> StrMap(string name)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!Ok || !_el.Value.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Object) return map;
+        foreach (var p in v.EnumerateObject())
+        {
+            if (p.Value.ValueKind == JsonValueKind.String) map[p.Name] = p.Value.GetString();
+            else if (p.Value.ValueKind == JsonValueKind.Number) map[p.Name] = p.Value.GetRawText();
+        }
+        return map;
     }
 }

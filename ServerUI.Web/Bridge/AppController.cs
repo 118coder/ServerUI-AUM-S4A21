@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ServerUI.Services;
 using ServerUI.Web.Bridge.Aum;
+using ServerUI.Web.Bridge.Mod;
 
 namespace ServerUI.Web.Bridge;
 
@@ -593,6 +594,7 @@ internal sealed class AppController
         }
 
         L(">>> 正在启动 start-server.bat...", LInfo);
+        ModRuntime.ApplyEnv();   // 有 MOD 运行方案时注入 PVF_ARCHIVE_PATH
         Server.Start(Paths.ServerRoot);
 
         _ = Task.Run(async () =>
@@ -681,6 +683,7 @@ internal sealed class AppController
         if (!wasRunning)
         {
             L(">>> 服务端未运行，【重启服务端】按【启动服务端】处理", LInfo);
+            ModRuntime.ApplyEnv();
             Server.Start(Paths.ServerRoot);
 
             _ = Task.Run(async () =>
@@ -703,6 +706,7 @@ internal sealed class AppController
         await Task.Run(() => Server.Stop()).ConfigureAwait(false);
         await Task.Delay(1200).ConfigureAwait(false);
 
+        ModRuntime.ApplyEnv();
         Server.Start(Paths.ServerRoot);
 
         _ = Task.Run(async () =>
@@ -885,27 +889,20 @@ internal sealed class AppController
 
         try
         {
-            foreach (var p in Process.GetProcessesByName("DfoGmTool"))
-            {
-                try { p.Kill(); } catch { }
-            }
-        }
-        catch { }
+            // 自愈 + 多路回退：即使更新把 publish 目录覆盖成「框架依赖程序 + 自包含残留」的混合态，
+            // 这里也会先清掉残留运行时文件，再按 dotnet → apphost 顺序挑一个真正能监听 5051 的方式启动。
+            var launch = await Task.Run(() => GmToolLauncher.Start(sb, 9000)).ConfigureAwait(false);
+            if (launch.Repaired != null && launch.Repaired.Count > 0)
+                L("GM工具已自动修复残留运行时文件: " + string.Join(", ", launch.Repaired), LWarning);
 
-        try
-        {
-            var psi = new ProcessStartInfo
+            if (!launch.Ok)
             {
-                FileName = gmp,
-                Arguments = "--server-bin \"" + sb + "\"",
-                WorkingDirectory = Path.GetDirectoryName(gmp),
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.Environment["DFO_GM_SERVER_BIN"] = sb;
-            psi.Environment["DOTNET_EnableCET"] = "0";
-            Process.Start(psi);
-            L("GM工具已启动 -- 服务端目录: " + sb, LSuccess);
+                var tail = string.IsNullOrWhiteSpace(launch.Output) ? "" : "\n" + Tail(launch.Output, 600);
+                L("GM工具启动失败: " + launch.Error + tail, LError);
+                return new { ok = false, error = launch.Error + tail };
+            }
+
+            L("GM工具已启动（" + launch.Method + "）-- 服务端目录: " + sb, LSuccess);
         }
         catch (Exception ex)
         {
@@ -915,7 +912,7 @@ internal sealed class AppController
 
         _ = Task.Run(async () =>
         {
-            await Task.Delay(3000).ConfigureAwait(false);
+            await Task.Delay(800).ConfigureAwait(false);
             try
             {
                 Process.Start(new ProcessStartInfo { FileName = "http://localhost:5051", UseShellExecute = true });
@@ -928,6 +925,14 @@ internal sealed class AppController
 
         await Task.CompletedTask;
         return new { ok = true, url = "http://localhost:5051" };
+    }
+
+    /// <summary>取文本末尾若干字符（用于把 GM 工具启动日志回显到运行日志）。</summary>
+    private static string Tail(string s, int max)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        s = s.TrimEnd();
+        return s.Length <= max ? s : "…" + s.Substring(s.Length - max);
     }
 
     // ================================================================
@@ -1015,7 +1020,7 @@ internal sealed class AppController
             // 旧逻辑：if (!await CanUpdate()) return; —— 前置检查不通过就不得进入更新流程。
             if (!await CanUpdateAsync().ConfigureAwait(false))
                 return new { ok = false, cancelled = true };
-            _ = TryMirrorUploadAsync();
+            // 上传者模式已下线：镜像同步改由 CI 完成，客户端不再自动上传。
 
             if (ServerAlive())
             {
@@ -1189,7 +1194,7 @@ internal sealed class AppController
         }
         catch { }
 
-        _mirrorTask = ValidateMirrorTokensAsync();
+        // 上传者模式已下线：不再做上传者令牌检测。
         L(">>> 更新前检测镜像源: Gitee / GitHub / Codeberg ...", LInfo);
         try
         {
@@ -1225,6 +1230,8 @@ internal sealed class AppController
 
     private async Task TryMirrorUploadAsync()
     {
+        // v2.30: 上传者模式退役，保留方法壳避免旧调用点编译失败。
+        return;
         await Task.Delay(5000).ConfigureAwait(false);
         // v2.15: 等待令牌校验完成，避免 GitHub API 慢于 5 秒时误判"令牌无法生效"
         if (_mirrorTask != null) { try { await _mirrorTask.ConfigureAwait(false); } catch { } }

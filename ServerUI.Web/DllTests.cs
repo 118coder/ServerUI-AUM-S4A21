@@ -202,6 +202,7 @@ internal static class DllTests
         public void Status(object payload) { }
         public void ArchiveChanged() { }
         public void DllChanged() { }
+        public void ModChanged() { }
         public void ThemeChanged(string theme) { }
         public void FlushNow() { }
     }

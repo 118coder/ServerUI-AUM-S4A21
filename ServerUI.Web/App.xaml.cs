@@ -171,6 +171,34 @@ public sealed partial class App : Application
             return;
         }
 
+        // ---- MOD 扩展沙箱测试（临时目录，不碰真实游戏目录）----
+        if (args.Length > 0 && args[0] == "--modtest")
+        {
+            int code;
+            try { code = ModTests.Run(args); }
+            catch (Exception ex)
+            {
+                try { Console.Error.WriteLine(ex); } catch { }
+                code = 3;
+            }
+            Shutdown(code);
+            return;
+        }
+
+        // ---- GM 工具自愈启动验收（对真实部署目录，AUM_AD_ROOT 需指向 AUM管理组件）----
+        if (args.Length > 0 && args[0] == "--gmtest")
+        {
+            int code;
+            try { code = GmToolTests.Run(args); }
+            catch (Exception ex)
+            {
+                try { Console.Error.WriteLine(ex); } catch { }
+                code = 3;
+            }
+            Shutdown(code);
+            return;
+        }
+
         // ---- 多开路径验证（仅沙箱：exe 目录须有 playtest.marker）----
         if (args.Length > 0 && args[0] == "--playtest")
         {

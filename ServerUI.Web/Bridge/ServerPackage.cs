@@ -148,8 +148,10 @@ internal static class ServerPackage
                     if (!ExtractSafe(gmZip, stageGm, out var gmErr)) { r.Handled = true; r.Error = gmErr; return r; }
 
                     var gmTarget = Path.Combine(gmToolDir, "publish");
-                    Directory.CreateDirectory(gmTarget);
-                    CopyOver(stageGm, gmTarget);
+                    // 关键：GM 工具目录必须「先清空再覆盖」，不能单纯 copy-over。
+                    // 否则旧的「自包含运行时」文件会残留，混进新的「框架依赖」程序里，
+                    // 导致 apphost 误判 → "No frameworks were found" → GM 工具打不开。
+                    ReplaceDirectoryClean(stageGm, gmTarget, keepFile: "config.ini");
                     log?.Invoke("[服务端更新] GM 工具已更新到 " + gmTarget);
                 }
 
@@ -323,6 +325,29 @@ internal static class ServerPackage
         if (p.StartsWith("Pvf\\", StringComparison.OrdinalIgnoreCase)) return true;
         var ext = Path.GetExtension(p).ToLowerInvariant();
         return ext == ".db" || ext == ".pvf" || ext == ".cra" || ext == ".etc";
+    }
+
+    /// <summary>先清空目标目录再整体复制（可保留一个用户配置文件），避免旧文件残留造成“框架依赖+自包含”混合态。</summary>
+    private static void ReplaceDirectoryClean(string srcDir, string dstDir, string keepFile = null)
+    {
+        string keepTmp = null;
+        if (!string.IsNullOrEmpty(keepFile))
+        {
+            var cur = Path.Combine(dstDir, keepFile);
+            if (File.Exists(cur))
+            {
+                keepTmp = Path.Combine(Path.GetTempPath(), "aum-keep-" + Guid.NewGuid().ToString("N") + ".tmp");
+                try { File.Copy(cur, keepTmp, true); } catch { keepTmp = null; }
+            }
+        }
+        try { if (Directory.Exists(dstDir)) Directory.Delete(dstDir, true); } catch { }
+        Directory.CreateDirectory(dstDir);
+        CopyOver(srcDir, dstDir);
+        if (keepTmp != null && File.Exists(keepTmp))
+        {
+            try { File.Copy(keepTmp, Path.Combine(dstDir, keepFile), true); } catch { }
+            try { File.Delete(keepTmp); } catch { }
+        }
     }
 
     private static void CopyOver(string srcDir, string dstDir)

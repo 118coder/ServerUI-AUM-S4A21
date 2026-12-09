@@ -50,11 +50,16 @@ export function openModal(opt) {
 
     const foot = h('div.m-foot');
     for (const b of buttons) {
-      foot.appendChild(h('button.btn' + (b.kind ? ' ' + b.kind : ''), {
-        text: b.text,
+      const cls = 'btn'
+        + (b.primary ? ' primary' : '')
+        + (b.kind ? ' ' + b.kind : '');
+      const btn = h('button', {
         type: 'button',
+        text: b.text,
         onclick: () => finish(b.value),
-      }));
+      });
+      btn.className = cls;
+      foot.appendChild(btn);
     }
 
     const panel = h('div.modal', [

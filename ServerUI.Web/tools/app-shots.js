@@ -166,6 +166,13 @@ async function main() {
     fs.writeFileSync(path.join(sandboxGr, f), '');
   }
 
+  // 可选：把真实 MOD 合集放进沙箱 MOD 目录，验证「合集/子项/齿轮」非空渲染
+  if (flags.modzip && fs.existsSync(path.resolve(flags.modzip))) {
+    const modDir = path.join(sandboxBin, 'MOD');
+    fs.mkdirSync(modDir, { recursive: true });
+    fs.copyFileSync(path.resolve(flags.modzip), path.join(modDir, path.basename(flags.modzip)));
+  }
+
   const env = { ...process.env };
   delete env.AUM_WEB_ROOT;
   delete env.AUM_WEBVIEW_ARGS;
@@ -262,6 +269,7 @@ async function main() {
     for (const [name, method] of [
       ['status', 'server.status'],
       ['archive', 'archive.list'],
+      ['mod', 'mod.state'],
       ['dll', 'dll.state'],
       ['drives', 'fs.drives'],
       ['time', 'time.get'],
@@ -294,7 +302,7 @@ async function main() {
     }
 
     // ---------------------------------------------------------------- 页面截图 + 输入护栏
-    const navs = ['dash', 'archive', 'dll', 'time', 'settings', 'help', 'tsh'];
+    const navs = ['dash', 'archive', 'mod', 'time', 'settings', 'help', 'tsh'];
     const navCount = await cdp.evaluate("document.querySelectorAll('.nav-item').length");
     say('navCount: ' + navCount);
     if (navCount !== 7) fail('导航项应为 7，实际 ' + navCount);
@@ -322,9 +330,102 @@ async function main() {
       await shot('host-' + id + '-dark@1280x840');
     }
 
+    // 主题化对话框按钮文案（防止宿主 AskAsync 的字符串按钮被渲染成空白）
+    await cdp.evaluate("document.querySelector('[data-nav=\"dash\"]').click()");
+    await wait(250);
+    const clickedRestore = await cdp.evaluate(`(() => {
+      const b = Array.from(document.querySelectorAll('button')).find(x => (x.textContent || '').trim() === '还原-原版PVF');
+      if (!b) return false; b.click(); return true;
+    })()`);
+    if (clickedRestore) {
+      await wait(700);
+      const dlg = await cdp.evaluate(`(() => {
+        const foot = document.querySelector('.modal-mask .m-foot');
+        if (!foot) return { open: false };
+        const btns = Array.from(foot.querySelectorAll('button'));
+        return { open: true, texts: btns.map(b => (b.textContent || '').trim()), classes: btns.map(b => b.className) };
+      })()`);
+      say('ask-dialog: ' + JSON.stringify(dlg));
+      if (!dlg.open) fail('未弹出主题化确认框（还原-原版PVF）');
+      else {
+        if (!dlg.texts.length) fail('确认框没有按钮');
+        else if (dlg.texts.some(t => !t)) fail('确认框存在空白按钮文本: ' + JSON.stringify(dlg.texts));
+        await shot('host-ask-dialog');
+        await cdp.evaluate(`(() => { const b = document.querySelector('.modal-mask .m-foot button'); if (b) b.click(); })()`);
+        await wait(500);
+      }
+    } else {
+      say('ask-dialog: 还原-原版PVF 按钮未找到（跳过）');
+    }
+
+    // MOD 页：真实 IPC 渲染（沙箱无合集 → 应显示空态；标题/操作按钮存在）
+    await cdp.evaluate("document.querySelector('[data-nav=\"mod\"]').click()");
+    await wait(500);
+    const modInfo = await cdp.evaluate(`(() => ({
+      title: (document.querySelector('.page-title') || {}).textContent || '',
+      hasEmpty: !!document.querySelector('.mod-empty') && getComputedStyle(document.querySelector('.mod-empty')).display !== 'none',
+      collections: document.querySelectorAll('.mod-collection').length,
+      rows: document.querySelectorAll('.mod-row').length,
+      grips: document.querySelectorAll('.mod-row .mod-grip').length,
+      gears: Array.from(document.querySelectorAll('.mod-row .btn')).filter(b => (b.textContent || '').indexOf('齿轮') >= 0).length,
+      hasBuild: !!Array.from(document.querySelectorAll('.dll-ops .btn')).find(b => (b.textContent || '').indexOf('应用 MOD') >= 0)
+    }))()`);
+    say('mod-page: ' + JSON.stringify(modInfo));
+    if (String(modInfo.title).indexOf('MOD') < 0 && String(modInfo.title).indexOf('扩展') < 0) fail('扩展管理页标题异常: ' + modInfo.title);
+    if (modInfo.collections > 0) {
+      if (modInfo.rows === 0) fail('MOD 合集已识别但子项行未渲染');
+      if (modInfo.grips !== modInfo.rows) fail('MOD 子项拖拽手柄数量与行数不符: grips=' + modInfo.grips + ' rows=' + modInfo.rows);
+    } else if (!modInfo.hasEmpty) {
+      fail('MOD 页空态未显示且无合集');
+    }
+    if (!modInfo.hasBuild) fail('MOD 页缺少【应用 MOD】按钮');
+    await shot('host-mod-dark@1280x840');
+
+    // 真实鼠标拖拽 MOD 子项排序（第 2 行手柄上移 → order 改变 + 状态提示「优先级」）
+    if (modInfo.rows >= 2) {
+      const modHandle = await cdp.evaluate(`(() => {
+        const rows = Array.from(document.querySelectorAll('.mod-mods .mod-row'));
+        const h = rows[1] ? rows[1].querySelector('.mod-grip') : null;
+        if (!h) return null;
+        const b = h.getBoundingClientRect();
+        const b0 = rows[0].getBoundingClientRect();
+        return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2), topY: Math.round(b0.top + 2), before: rows.map(r => r.dataset.id) };
+      })()`);
+      if (modHandle) {
+        await cdp.evaluate(`(() => {
+          window.__modOrderCalls = 0;
+          const orig = chrome.webview.postMessage.bind(chrome.webview);
+          chrome.webview.postMessage = (raw) => { try { const m = JSON.parse(raw); if (m && m.method === 'mod.setOrder') window.__modOrderCalls++; } catch (e) { } return orig(raw); };
+        })()`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: modHandle.x, y: modHandle.y });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: modHandle.x, y: modHandle.y, button: 'left', buttons: 1, clickCount: 1 });
+        const steps = 10;
+        for (let i = 1; i <= steps; i++) {
+          await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: modHandle.x, y: Math.round(modHandle.y + (modHandle.topY - modHandle.y) * i / steps), button: 'left', buttons: 1 });
+          await wait(30);
+        }
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: modHandle.x, y: modHandle.topY, button: 'left', buttons: 0, clickCount: 1 });
+        await wait(600);
+        const modDrag = await cdp.evaluate(`(() => ({
+          order: Array.from(document.querySelectorAll('.mod-mods .mod-row')).map(r => r.dataset.id),
+          ord: Array.from(document.querySelectorAll('.mod-mods .mod-ord')).map(o => o.textContent),
+          calls: window.__modOrderCalls,
+          status: (document.querySelector('[data-bind="status"]') || document.querySelector('.dll-status') || {}).textContent || ''
+        }))()`);
+        say('mod-drag-native: ' + JSON.stringify({ before: modHandle.before, after: modDrag.order, ord: modDrag.ord, calls: modDrag.calls, status: modDrag.status }));
+        if (modHandle.before.join('|') === modDrag.order.join('|')) fail('MOD 子项拖拽未生效（顺序未变化）');
+        if (modDrag.calls !== 1) fail('mod.setOrder 应恰好调用 1 次，实际 ' + modDrag.calls);
+        if (String(modDrag.status).indexOf('已保存排序') < 0) fail('MOD 拖拽后状态未提示已保存排序: ' + modDrag.status);
+        await shot('host-mod-drag');
+      }
+    }
+
     // 真实鼠标拖拽 DLL 行（Pointer Events 路径；绝不用 Input.dispatchDragEvent）
     // 手柄按下 → 多次 mouseMoved（每次间隔 30ms）→ mouseReleased。
-    await cdp.evaluate("document.querySelector('[data-nav=\"dll\"]').click()");
+    // 打开「扩展管理」页的 DLL 标签（DLL 已并入 MOD 页）
+    await cdp.evaluate("document.querySelector('[data-nav=\"mod\"]').click()");
+    await wait(200);
+    await cdp.evaluate("(() => { const t = document.querySelector('[data-modtab=\"dll\"]'); if (t) t.click(); })()");
     await wait(600);
     const dllBefore = await cdp.evaluate("Array.from(document.querySelectorAll('.dll-group[data-group=\"managed\"] .dll-row')).map(r => r.dataset.file)");
     const dllGrips = await cdp.evaluate(`(() => {

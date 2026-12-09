@@ -1044,6 +1044,10 @@ public class SelfUpdateService
             var rel = f.Substring(src.Length).TrimStart(Path.DirectorySeparatorChar);
             if (rel.StartsWith("bin" + Path.DirectorySeparatorChar) ||
                 rel.StartsWith("obj" + Path.DirectorySeparatorChar) ||
+                // 构建产物目录不同步：尤其 dfogmtool/publish，copy-over 会把旧的
+                // 自包含运行时残留混进新程序，导致 GM 工具 apphost 打不开。
+                // GM 工具二进制统一由服务端预编译包通道（原子替换）维护。
+                rel.StartsWith("publish" + Path.DirectorySeparatorChar) ||
                 rel.EndsWith("FodyWeavers.xsd", StringComparison.OrdinalIgnoreCase))
                 continue;
             var target = Path.Combine(dst, rel);
