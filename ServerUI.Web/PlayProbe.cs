@@ -51,6 +51,9 @@ internal static class PlayProbe
         var store = new SettingsStore();
         store.Load();
         var app = new AppController(new NullUi(), store);
+        // v2.30：沙箱里的假 start-server.bat 不会真的监听 7001，把就绪等待压到 2.5 秒，
+        // 否则每次 ServerStartAsync 都要把 150s 的默认超时等满。
+        app.Server.ReadyTimeoutMs = 2500;
         var clientCount = Path.Combine(Paths.Gr, ClientCountName);
         try { if (File.Exists(clientCount)) File.Delete(clientCount); } catch { }
 
