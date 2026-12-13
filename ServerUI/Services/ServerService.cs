@@ -40,6 +40,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace ServerUI.Services;
@@ -71,6 +72,20 @@ public class ServerService
     const int STD_INPUT_HANDLE = -10;
     const ushort KEY_EVENT = 0x0001;
 
+    // v2.30: 附加控制台后直接打开 CONIN$ 写按键（GetStdHandle 在 GUI 进程里不可靠）
+    const uint GENERIC_READ = 0x80000000;
+    const uint GENERIC_WRITE = 0x40000000;
+    const uint FILE_SHARE_READ = 0x00000001;
+    const uint FILE_SHARE_WRITE = 0x00000002;
+    const uint OPEN_EXISTING = 3;
+    static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr hObject);
+
     [StructLayout(LayoutKind.Explicit)]
     struct INPUT_RECORD
     {
@@ -90,9 +105,42 @@ public class ServerService
     }
 
     // ===== 状态字段 =====
-    // _batProcess: 持有 start-server.bat(cmd.exe) 的进程句柄
-    // 通过这个句柄可以检测进程是否存活、杀进程、获取窗口句柄
-    private Process _batProcess;
+    // _launcher: 管理器拉起的「启动进程」句柄。
+    //   v2.30 起主路径是直启 DfoServer.exe → 句柄就是服务端本体；
+    //   兜底路径仍走 start-server.bat → 句柄是 cmd.exe，DfoServer 是它的子进程。
+    // 通过这个句柄可以检测进程是否存活、杀进程、获取控制台窗口句柄。
+    private Process _launcher;
+
+    // 直启标志：true = 句柄是 DfoServer.exe 本体（没有 bat 那一层 cmd）
+    private bool _directLaunch;
+
+    // 停止中标志：用户主动停服时 Exited 事件不算「意外退出」
+    private volatile bool _stopping;
+
+    // 服务端自己的日志（dist\win-x64\server.log）：直启路径下唯一能看到启动过程的文件
+    private string _serverLogPath;
+
+    /// <summary>
+    /// 本次启动实际走的路：direct（直启 exe）/ bat（兜底）/ none。
+    /// 供日志与自测读取，便于玩家反馈里一眼看出走的哪条链路。
+    /// </summary>
+    public string LaunchMode { get; private set; } = "none";
+
+    /// <summary>当前这条链路是不是「不带 cmd 的直启」（true = 句柄就是 DfoServer.exe 本体）。</summary>
+    public bool IsDirectLaunch => _directLaunch;
+
+    /// <summary>
+    /// 服务端入口端口 —— 就绪判定 = 这个端口开始 LISTENING。
+    /// 与 启动本地游戏.bat 里 `netstat ... ":7001 .*LISTENING"` 的判据保持同一标准；
+    /// 客户端「本地游戏S4.bat」里写死的也是 7001。
+    /// </summary>
+    public int MainPort { get; set; } = 7001;
+
+    /// <summary>
+    /// 等待服务端就绪的最长时间（毫秒）。冷启动实测要 ~19 秒（PVF/装备目录全量加载），
+    /// 给足 150 秒余量；自测/沙箱可调小。
+    /// </summary>
+    public int ReadyTimeoutMs { get; set; } = 150_000;
 
     // ===== 启动诊断 (v2.15) =====
     // 记录最近一次启动/意外退出信息, 供 UI 在服务端"启动即断联"时给出排查提示
@@ -122,11 +170,18 @@ public class ServerService
         {
             try
             {
-                return _batProcess != null && !_batProcess.HasExited;
+                return _launcher != null && !_launcher.HasExited;
             }
             catch { return false; }
         }
     }
+
+    /// <summary>
+    /// v2.30：语义更准确的名字。v2.30 之后不再一定有 bat —— 直启时这个进程就是 DfoServer.exe。
+    /// 「管理器拉起的启动进程还活着」= 本管理器认为服务端归自己管。
+    /// 界面上的「运行中 / 运行中(外部)」靠的就是这个区分，因此 IsBatRunning 保留为别名。
+    /// </summary>
+    public bool IsLauncherRunning => IsBatRunning;
 
     /*
      * 检测指定路径的 DfoServer.exe 是否在运行
@@ -211,9 +266,6 @@ public class ServerService
     {
         if (IsBatRunning) return;  // 已在运行，不重复启动
 
-        var bat = Path.Combine(baseDir, "start-server.bat");
-        if (!File.Exists(bat)) return;  // 脚本不存在（可能是首次使用，需要先更新）
-
         // v2.15: 启动前清理残留的 DfoServer — 上次异常退出留下的孤儿进程会占住端口,
         // 新服务端绑定端口失败 → "启动即断联"。用户点开始游戏/重启 = 明确要全新启动
         var distDir = GetDistDir();
@@ -224,101 +276,360 @@ public class ServerService
             System.Threading.Thread.Sleep(1000);
         }
 
-        // 【v2.1-3 修复】服务端由 AUM 启动会闪退（手动启动正常）
-        // 根因（双重）:
-        //   1. 权限: app.manifest 为 asInvoker —— 普通启动时 AUM 与子进程均为非管理员,
-        //      DfoServer 需要管理员权限（写数据/绑定端口等）→ 启动即闪退;
-        //      手动"以管理员身份运行"bat 时才有管理员权限 → 正常。
-        //   2. 隐藏方式: v1.85-1 为隐藏窗口用 CreateNoWindow=true, 服务端在无真实控制台
-        //      环境下启动, 与手动双击（有真实控制台）环境不一致, 加剧闪退。
-        // 方案:
-        //   1. app.manifest 改 requireAdministrator —— AUM 强制管理员运行,
-        //      整个进程树（含 DfoServer）自动获得管理员权限 = "所有操作按管理员运行";
-        //   2. CreateNoWindow = false —— 与手动双击完全一致的运行环境（真实控制台）;
-        //   3. 快速隐藏 —— Start 后立即轮询 MainWindowHandle, 控制台出现即隐藏
-        //      （cmd 与 DfoServer 共享同一控制台, 隐藏 cmd 主窗口即隐藏整个共享控制台）。
-        _batProcess = new Process
+        // 启动诊断计时 (配合 UnexpectedExitUtc 供 UI 提示"启动即断联")
+        StartedAtUtc = DateTime.UtcNow;
+        UnexpectedExitUtc = null;
+        LastExitCode = -1;
+        _stopping = false;
+
+        // 端口已被别的进程占住 → 服务端必然绑不上，先明确告诉用户，别让它含糊地"启动即退"
+        if (PortListening(MainPort))
+        {
+            Notify($"[服务端] 警告: 端口 {MainPort} 已被其他进程占用，服务端可能无法启动。"
+                 + "请先在【停止服务端】里清理，或重启电脑。");
+        }
+
+        // ------------------------------------------------------------------
+        // v2.30 主路径：直启 DfoServer.exe（不再经过 cmd / start-server.bat）
+        // ------------------------------------------------------------------
+        // 为什么改直启：
+        //   1. bat 那一层 cmd 只是"找 exe + 切工作目录 + 传 --server-ip"，这些管理器全会做，
+        //      但它多了一层进程、多了一份 GBK/UTF-8 编码风险（中文路径踩过坑），
+        //      出问题时也分不清是 cmd 挂了还是服务端挂了；
+        //   2. bat 退出码会被 cmd 的 `exit /b %ERRORLEVEL%` 吃掉，导致日志里只剩 -1；
+        //   3. 直启可以直接 RedirectStandardError 拿到未处理异常，不需要再生成临时 bat。
+        // bat 保留为兜底：AUM_SERVER_LAUNCH=bat 可强制走老路径；直启不可用时自动回退。
+        var exe = FindServerExe(baseDir);
+        var forceBat = string.Equals(
+            Environment.GetEnvironmentVariable("AUM_SERVER_LAUNCH"), "bat",
+            StringComparison.OrdinalIgnoreCase);
+
+        if (exe != null && !forceBat)
+        {
+            if (TryStartDirect(exe, baseDir))
+            {
+                // 直启成功但进程瞬间就没了（例如缺 .NET 运行时）→ 再用 bat 试一次，
+                // 因为 bat 的启动环境（真实 cmd 控制台）和直启不完全一样。
+                System.Threading.Thread.Sleep(1500);
+                if (!IsBatRunning)
+                {
+                    var tail = DiagnosticTail(3);
+                    Notify("[服务端] 直启后进程立即退出，改用 start-server.bat 重试。"
+                         + (string.IsNullOrEmpty(tail) ? "" : " 错误输出: " + tail));
+                }
+                else
+                {
+                    HideConsoleSoon();
+                    return;
+                }
+            }
+            else
+            {
+                Notify("[服务端] 直启 DfoServer.exe 失败，回退到 start-server.bat。");
+            }
+        }
+        else if (forceBat)
+        {
+            Notify("[服务端] AUM_SERVER_LAUNCH=bat：按配置使用 start-server.bat 启动。");
+        }
+
+        StartViaBat(baseDir);
+    }
+
+    /*
+     * 直启 DfoServer.exe
+     *
+     * 参数与环境逐条对齐 start-server.bat：
+     *   cd 到 exe 所在目录（dist\win-x64）→ 相对路径的数据/PVF 才能找到
+     *   --server-ip 127.0.0.1            → 客户端连的地址
+     *   DOTNET_EnableCET=0               → 规避 CET 启动即崩
+     * 保持 CreateNoWindow=false + WindowStyle=Hidden：
+     *   DfoServer 需要真实控制台（Console.ReadKey 收 'q' 优雅停服），
+     *   但窗口必须不可见。CreateNoWindow=true 反而会让它启动即崩（历史踩坑）。
+     *
+     * 【重要：绝对不要在这里用 RedirectStandardError】
+     *   自测实测（--launchtest）：只要设置了任意一个 Redirect*，.NET 就会给子进程
+     *   带上 STARTF_USESTDHANDLES，并把没重定向的 stdin/stdout 填成父进程的句柄。
+     *   管理器是 GUI 进程，父句柄常常是管道/NULL → 子进程 Console.IsInputRedirected=true
+     *   → Console.ReadKey 抛 InvalidOperationException：优雅停服直接失效（Stop 白等 15 秒后强杀 = 回档），
+     *   服务端若在启动阶段读键盘也会当场崩。
+     *   所以直启路径干脆一个标准句柄都不碰，等它真跑起来再把窗口藏掉。
+     *   崩溃诊断改由 server.log 尾部 + 兜底 bat 路径的 server-stderr.log 承担（见 DiagnosticTail）。
+     */
+    private bool TryStartDirect(string exe, string baseDir)
+    {
+        try
+        {
+            // 直启时没有 bat 那层 `2>` 重定向，stderr 拿不到；诊断退回到服务端自己的 server.log
+            StderrLogPath = null;
+            _serverLogPath = Path.Combine(Path.GetDirectoryName(exe) ?? baseDir, "server.log");
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                WorkingDirectory = Path.GetDirectoryName(exe),
+                Arguments = "--server-ip 127.0.0.1",
+                UseShellExecute = false,
+                CreateNoWindow = false,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            // v2.15: CET 规避 — 部分旧 CPU/Win11 24H2 组合下 CET 栈保护会让 .NET 程序启动即崩
+            psi.EnvironmentVariables["DOTNET_EnableCET"] = "0";
+
+            var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            if (!p.Start()) { try { p.Dispose(); } catch { } return false; }
+
+            _launcher = p;
+            _directLaunch = true;
+            LaunchMode = "direct";
+            AttachExited(p);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Notify("[服务端] 直启异常: " + ex.Message);
+            try { _launcher?.Dispose(); } catch { }
+            _launcher = null;
+            _directLaunch = false;
+            LaunchMode = "none";
+            return false;
+        }
+    }
+
+    /*
+     * 兜底路径：走 start-server.bat（v2.26 起用一次性包装脚本把 stderr 落盘）
+     *
+     * 包装脚本内容全是 ASCII、用 %~dp0 定位，避免把含中文的绝对路径写进 bat
+     * （cmd 按 GBK 读 UTF-8 内容会解析失败，历史踩过这个坑）。
+     */
+    private void StartViaBat(string baseDir)
+    {
+        var bat = Path.Combine(baseDir, "start-server.bat");
+        if (!File.Exists(bat))
+        {
+            LaunchMode = "none";
+            Notify("[服务端] 未找到 start-server.bat 与 DfoServer.exe，无法启动。请先执行一次【开始更新】。");
+            return;
+        }
+
+        var proc = new Process
         {
             StartInfo = new ProcessStartInfo
             {
-                FileName = bat,
-                WorkingDirectory = baseDir,
-                UseShellExecute = false,
                 // 不能 CreateNoWindow=true：DfoServer 需要真实控制台（无控制台会启动即崩），
                 // 但窗口必须不可见 —— 用 WindowStyle=Hidden 让控制台存在但显示状态为隐藏。
                 // 旧做法（CreateNoWindow=false + 事后 ShowWindow(MainWindowHandle)）不可靠：
                 // 控制台窗口属于 conhost，cmd 的 MainWindowHandle 经常是 0，永远等不到句柄。
+                FileName = bat,
+                WorkingDirectory = baseDir,
+                UseShellExecute = false,
                 CreateNoWindow = false,
                 WindowStyle = ProcessWindowStyle.Hidden
             },
             EnableRaisingEvents = true
         };
 
-        // v2.26: 未处理异常只会写 stderr，而控制台是隐藏的 → 服务端"启动即死"时完全看不到原因。
-        // 这里生成一个一次性启动脚本，把整棵进程树（含 DfoServer）的 stderr 落到 server-stderr.log。
-        // 脚本每次启动重写，不依赖更新包是否包含它。
         try
         {
             var launchScript = Path.Combine(baseDir, "_aum_start_server.bat");
             var stderrLog = Path.Combine(baseDir, "server-stderr.log");
             StderrLogPath = stderrLog;
+            _serverLogPath = Path.Combine(baseDir, "dist", "win-x64", "server.log");
             File.WriteAllText(launchScript, "@echo off\r\nrem generated by AUM: capture server stderr\r\n"
                 + "call \"%~dp0start-server.bat\" %* 2>\"%~dp0server-stderr.log\"\r\n",
                 new System.Text.UTF8Encoding(false));
             File.WriteAllText(stderrLog, "", new System.Text.UTF8Encoding(false));
-            _batProcess.StartInfo.FileName = launchScript;
+            proc.StartInfo.FileName = launchScript;
         }
         catch { }
 
-        // v2.15: CET 规避 — 部分旧 CPU/Win11 24H2 组合下 CET 栈保护会让 .NET 程序
-        // (DfoServer.exe) 启动即崩。环境变量随 bat 进程树传入 DfoServer,
-        // 与更新链路 (UpdateService/SelfUpdateService) 已有的注入保持一致
-        _batProcess.StartInfo.EnvironmentVariables["DOTNET_EnableCET"] = "0";
+        proc.StartInfo.EnvironmentVariables["DOTNET_EnableCET"] = "0";
 
-        // 启动诊断计时 (配合 UnexpectedExitUtc 供 UI 提示"启动即断联")
-        StartedAtUtc = DateTime.UtcNow;
-        UnexpectedExitUtc = null;
+        _launcher = proc;
+        _directLaunch = false;
+        LaunchMode = "bat";
+        AttachExited(proc);
+        proc.Start();
+    }
 
-        // bat 进程退出时的处理
-        // 场景: 用户手动关闭了 cmd 窗口，或 DfoServer 崩溃导致 bat 退出
-        // 此时需要清理可能残留的 DfoServer 孤儿进程
-        _batProcess.Exited += (s, e) =>
+    /*
+     * 注册「启动进程退出」处理
+     *
+     * v2.30 修复：旧实现闭包捕获的是字段 _batProcess，而不是本次启动的进程对象。
+     * 若连续启动两次（第二次点得快），第一次的 Exited 回调会读到第二次的句柄 →
+     * 误记"意外退出"，更糟的是 CleanOrphans() 会把刚起来的服务端杀掉。
+     * 现在捕获局部变量 p，并只在 p 仍是当前启动器时才做清理。
+     */
+    private void AttachExited(Process p)
+    {
+        p.Exited += (s, e) =>
         {
-            // v2.15: 记录退出代码 — 启动后短时间内退出时 UI 据此给出排查提示
-            try { LastExitCode = _batProcess?.ExitCode ?? -1; } catch { }
-            UnexpectedExitUtc = DateTime.UtcNow;
+            try { LastExitCode = p.ExitCode; } catch { LastExitCode = -1; }
+            if (!ReferenceEquals(_launcher, p)) return;   // 已被新一次启动取代 / 已被 Stop 收尾
+            if (!_stopping) UnexpectedExitUtc = DateTime.UtcNow;
             CleanOrphans();
-            try { _batProcess?.Dispose(); } catch { }
-            _batProcess = null;
+            try { p.Dispose(); } catch { }
+            _launcher = null;
         };
+    }
 
-        _batProcess.Start();
-
-        // 兜底隐藏: WindowStyle=Hidden 已在创建时隐藏控制台；这里再尝试一次，
-        // 覆盖极少数忽略 STARTUPINFO.wShowWindow 的环境。
-        // cmd 与 DfoServer 共享同一控制台: 隐藏 cmd 主窗口即隐藏整个共享控制台;
-        // 进程已退出时 MainWindowHandle 访问会抛异常, 由 try/catch 兜底。
-        if (!_batProcess.HasExited)
+    /*
+     * 启动后尽快隐藏控制台
+     *
+     * WindowStyle=Hidden 已在创建时隐藏；这里再补一刀，覆盖极少数忽略
+     * STARTUPINFO.wShowWindow 的环境。cmd/服务端共享同一控制台，
+     * 隐藏主窗口即隐藏整个共享控制台。
+     */
+    private void HideConsoleSoon()
+    {
+        var p = _launcher;
+        if (p == null) return;
+        _ = System.Threading.Tasks.Task.Run(() =>
         {
-            _ = System.Threading.Tasks.Task.Run(() =>
+            try
             {
-                try
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < deadline)
                 {
-                    var deadline = DateTime.UtcNow.AddSeconds(5);
-                    while (DateTime.UtcNow < deadline)
-                    {
-                        System.Threading.Thread.Sleep(120);
-                        int pid;
-                        try { pid = _batProcess.Id; } catch { break; }
-                        // WindowStyle=Hidden 已让窗口不可见；这里只在控制台已出现时补一刀。
-                        // AttachConsole 会短暂把本进程挂到子控制台，拿到句柄后立刻 FreeConsole。
-                        HideConsoleOfProcess(pid, out bool found);
-                        if (found) break;
-                    }
+                    System.Threading.Thread.Sleep(120);
+                    int pid;
+                    try { if (p.HasExited) break; pid = p.Id; } catch { break; }
+                    HideConsoleOfProcess(pid, out bool found);
+                    if (found) break;
                 }
-                catch { }
-            });
+            }
+            catch { }
+        });
+    }
+
+    /*
+     * 找 DfoServer.exe —— 搜索顺序与 start-server.bat 完全一致
+     *   1) ServerS4A21-AUM\DfoServer.exe（发布到根）
+     *   2) ServerS4A21-AUM\dist\win-x64\DfoServer.exe（现行运行目录）
+     *   3) ServerS4A21-AUM\Server\DfoServer\bin\Debug\DfoServer.exe（本机编译产物）
+     */
+    public static string FindServerExe(string baseDir)
+    {
+        try
+        {
+            foreach (var rel in new[]
+                     {
+                         "DfoServer.exe",
+                         Path.Combine("dist", "win-x64", "DfoServer.exe"),
+                         Path.Combine("Server", "DfoServer", "bin", "Debug", "DfoServer.exe")
+                     })
+            {
+                var p = Path.Combine(baseDir, rel);
+                if (File.Exists(p)) return p;
+            }
         }
+        catch { }
+        return null;
+    }
+
+    /*
+     * 等待服务端「真的能用」——就绪 = 入口端口开始 LISTENING
+     *
+     * 这是 v2.30 修「冷启动必定失败」的核心：
+     *   冷启动时 PVF / 装备目录全量加载要 ~19 秒（实测 02:03:31 起 → 02:03:50 才监听），
+     *   而旧实现固定等 5 秒就拉起客户端 → 客户端连 7001 被拒 → 首次必定失败；
+     *   第二次能成功是因为服务端已经在跑了，走的"已运行"分支。
+     *   启动本地游戏.bat 里原本就有这段等待（netstat 轮询 :7001 最多 30 秒），
+     *   管理器把它补上。
+     *
+     * 参数:
+     *   timeoutMs — 最长等待时间（默认 ReadyTimeoutMs）
+     *   progress  — 进度回调（每 5 秒一次，供界面显示"已等待 Ns"）
+     * 返回:
+     *   true  = 端口已监听，可以拉起客户端
+     *   false = 进程已退出 / 超时仍未就绪
+     */
+    public bool WaitUntilReady(int timeoutMs = 0, Action<string> progress = null)
+    {
+        if (timeoutMs <= 0) timeoutMs = ReadyTimeoutMs;
+        var sw = Stopwatch.StartNew();
+        var nextReport = 5;
+
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (PortListening(MainPort)) return true;
+
+            // 启动器已经没了 = 服务端已经退了，不必把超时等满
+            if (!IsBatRunning && !IsDfoServerRunning(GetDistDir())) return false;
+
+            var sec = (int)(sw.ElapsedMilliseconds / 1000);
+            if (sec >= nextReport)
+            {
+                nextReport += 5;
+                try { progress?.Invoke($">>> 服务端加载中… 已等待 {sec}s（端口 {MainPort} 尚未监听）"); } catch { }
+            }
+            System.Threading.Thread.Sleep(300);
+        }
+        return PortListening(MainPort);
+    }
+
+    /// <summary>探测本机端口是否已 LISTENING（等价于 bat 里的 netstat 判断）。</summary>
+    public static bool PortListening(int port)
+    {
+        try
+        {
+            using var client = new System.Net.Sockets.TcpClient();
+            var ar = client.BeginConnect("127.0.0.1", port, null, null);
+            if (!ar.AsyncWaitHandle.WaitOne(400)) return false;
+            client.EndConnect(ar);
+            return client.Connected;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>读 server-stderr.log 末尾 N 行（启动即退时直接告诉用户原因）。</summary>
+    public string StderrTail(int maxLines)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(StderrLogPath) || !File.Exists(StderrLogPath)) return "";
+            var lines = File.ReadAllLines(StderrLogPath)
+                .Select(x => x.TrimEnd())
+                .Where(x => x.Trim().Length > 0)
+                .ToList();
+            if (lines.Count == 0) return "";
+            var take = lines.Skip(Math.Max(0, lines.Count - maxLines)).ToList();
+            for (var i = 0; i < take.Count; i++)
+                if (take[i].Length > 300) take[i] = take[i].Substring(0, 300) + " ...";
+            return string.Join(" | ", take);
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>
+    /// v2.30：统一诊断尾巴 —— 优先 server-stderr.log（bat 兜底路径才有），
+    /// 否则退回服务端自己的 server.log（直启路径下唯一能看到的东西）。
+    /// 直启时故意不重定向 std 句柄（会把 Console.ReadKey 搞坏），代价就是拿不到 stderr，
+    /// 所以这里必须有一条"没有 stderr 也能说人话"的退路。
+    /// </summary>
+    public string DiagnosticTail(int maxLines)
+    {
+        var s = StderrTail(maxLines);
+        if (!string.IsNullOrEmpty(s)) return s;
+        return LogTail(_serverLogPath, maxLines);
+    }
+
+    private static string LogTail(string path, int maxLines)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return "";
+            var lines = File.ReadAllLines(path)
+                .Select(x => x.TrimEnd())
+                .Where(x => x.Trim().Length > 0)
+                .ToList();
+            if (lines.Count == 0) return "";
+            var take = lines.Skip(Math.Max(0, lines.Count - maxLines)).ToList();
+            for (var i = 0; i < take.Count; i++)
+                if (take[i].Length > 300) take[i] = take[i].Substring(0, 300) + " ...";
+            return string.Join(" | ", take);
+        }
+        catch { return ""; }
     }
 
     /*
@@ -340,11 +651,12 @@ public class ServerService
      */
     public void Stop()
     {
+        _stopping = true;   // 主动停服：Exited 事件不再记为"意外退出"
         bool graceful = SendQuitToDfoServer();
 
         if (graceful)
         {
-            // 等待 DfoServer 自行退出 (保存数据) — 与 bat 句柄无关
+            // 等待 DfoServer 自行退出 (保存数据) — 与启动器句柄无关
             var deadline = DateTime.UtcNow.AddSeconds(15);
             while (DateTime.UtcNow < deadline)
             {
@@ -355,28 +667,36 @@ public class ServerService
             // 仍未退出 → 强杀兜底
             if (IsDfoServerRunning(GetDistDir()))
             {
-                bool batAlive = false;
-                try { batAlive = _batProcess != null && !_batProcess.HasExited; } catch { }
-                if (batAlive) KillProcessTree(_batProcess);
+                var alive = _launcher;
+                if (alive != null)
+                {
+                    try { if (!alive.HasExited) KillProcessTree(alive); } catch { }
+                }
             }
         }
         else
         {
             // 找不到 DfoServer / 发送失败 → 直接强杀
-            bool batAlive = false;
-            try { batAlive = _batProcess != null && !_batProcess.HasExited; } catch { }
-            if (batAlive)
-                KillProcessTree(_batProcess);
+            var alive = _launcher;
+            if (alive != null)
+            {
+                try { if (!alive.HasExited) KillProcessTree(alive); } catch { }
+            }
         }
 
-        if (_batProcess != null)
+        if (_launcher != null)
         {
-            try { _batProcess.Dispose(); } catch { }
-            _batProcess = null;
+            try { _launcher.Dispose(); } catch { }
+            _launcher = null;
         }
 
         // 最终兜底清理 (优雅退出已生效时, 此处不会命中)
         CleanOrphans();
+
+        // 主动停服不算"意外退出"，避免界面误报"启动后短时间内退出"
+        UnexpectedExitUtc = null;
+        _stopping = false;
+        LaunchMode = "none";
     }
 
     /*
@@ -408,19 +728,35 @@ public class ServerService
                     if (!AttachConsole((uint)p.Id)) continue;   // 附加失败 → 尝试下一个
                     try
                     {
-                        var hIn = GetStdHandle(STD_INPUT_HANDLE);
-                        if (hIn == IntPtr.Zero) continue;
-                        var rec = new INPUT_RECORD
+                        // v2.30: 不能只信 GetStdHandle —— GUI 进程 AttachConsole 之后标准句柄
+                        // 常常还是空的（自测里就是它导致 'q' 发不出去，Stop 白等 15 秒后强杀，
+                        // 等于优雅停服失效、还会回档）。直接打开附加控制台的输入设备 CONIN$。
+                        var hIn = CreateFileW("CONIN$", GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero,
+                            OPEN_EXISTING, 0, IntPtr.Zero);
+                        var ownHandle = hIn != INVALID_HANDLE_VALUE && hIn != IntPtr.Zero;
+                        if (!ownHandle) hIn = GetStdHandle(STD_INPUT_HANDLE);
+                        if (hIn == IntPtr.Zero || hIn == INVALID_HANDLE_VALUE) continue;
+
+                        // 按下 + 抬起两条记录：只发按下时，某些 ReadKey 实现会一直等"键抬起"
+                        var down = new INPUT_RECORD
                         {
                             EventType = KEY_EVENT,
                             KeyEvent = new KEY_EVENT_RECORD
                             {
                                 bKeyDown = 1,
                                 wRepeatCount = 1,
+                                wVirtualKeyCode = 0x51,   // 'Q'
+                                wVirtualScanCode = 0x10,
                                 UnicodeChar = 'q'
                             }
                         };
-                        WriteConsoleInput(hIn, new[] { rec }, 1, out _);
+                        var up = down;
+                        up.KeyEvent.bKeyDown = 0;
+
+                        WriteConsoleInput(hIn, new[] { down, up }, 2, out _);
+
+                        if (ownHandle) { try { CloseHandle(hIn); } catch { } }
                         return true;
                     }
                     finally { FreeConsole(); }
@@ -550,8 +886,9 @@ public class ServerService
     {
         try
         {
-            if (_batProcess != null && !_batProcess.HasExited)
-                HideConsoleOfProcess(_batProcess.Id);
+            var p = _launcher;
+            if (p != null && !p.HasExited)
+                HideConsoleOfProcess(p.Id);
         }
         catch { }
     }

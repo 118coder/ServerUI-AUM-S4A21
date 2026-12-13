@@ -21,7 +21,7 @@ namespace ServerUI.Web.Bridge;
 /// </summary>
 internal sealed class AppController
 {
-    internal const string Version = "2.29";
+    internal const string Version = "2.30";
 
     // ---- 日志等级（对应旧 Lg 的 Color 语义；前端按 §6.4 配色） ----
     internal const string LDefault = "default";     // (240,240,245)
@@ -448,7 +448,7 @@ internal sealed class AppController
             var tail = ServerStderrTail(8);
             if (!string.IsNullOrEmpty(tail))
             {
-                L("    服务端错误输出（server-stderr.log 末尾）：", LError);
+                L("    服务端日志末尾（server-stderr.log / server.log）：", LError);
                 foreach (var ln in tail.Split('\n')) L("      " + ln, LError);
             }
         }
@@ -456,7 +456,7 @@ internal sealed class AppController
         // 上次更新信息（从 更新日志.txt 读取，走服务内缓存）
         var luText = LastUpdateText(out var luLevel);
 
-        var version = "2.29";
+        var version = Version;
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         var snapshot = BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -500,21 +500,9 @@ internal sealed class AppController
     /// </summary>
     private string ServerStderrTail(int maxLines)
     {
-        try
-        {
-            var p = Server.StderrLogPath ?? Path.Combine(Paths.ServerRoot, "server-stderr.log");
-            if (!File.Exists(p)) return "";
-            var lines = File.ReadAllLines(p)
-                .Select(x => x.TrimEnd())
-                .Where(x => x.Trim().Length > 0)
-                .ToList();
-            if (lines.Count == 0) return "";
-            var take = lines.Skip(Math.Max(0, lines.Count - maxLines)).ToList();
-            for (var i = 0; i < take.Count; i++)
-                if (take[i].Length > 300) take[i] = take[i].Substring(0, 300) + " ...";
-            return string.Join("\n", take);
-        }
-        catch { return ""; }
+        // v2.30：直启路径不重定向 stderr（否则 Console.ReadKey 失效），
+        // 所以这里统一走 DiagnosticTail：有 server-stderr.log 用它的，没有就退到 server.log。
+        return Server.DiagnosticTail(maxLines);
     }
 
     /// <summary>读取 更新日志.txt 推断上次更新版本（只读，带服务内缓存）。</summary>
@@ -552,7 +540,7 @@ internal sealed class AppController
         else { stText = "● 未运行"; stLevel = LError; }
 
         var luText = LastUpdateText(out var luLevel);
-        var version = "2.29";
+        var version = Version;
         try { version = Updater.GetVersion(Paths.Ad); } catch { }
 
         return BuildSnapshot(bat, dfo, stText, stLevel, luText, luLevel, version);
@@ -588,80 +576,114 @@ internal sealed class AppController
                 await Task.Delay(1000).ConfigureAwait(false);
                 try { ServerService.HideDfoServerWindow(); } catch { }
             });
+
+            // v2.30：进程在跑 ≠ 已经能连。冷启动期间端口还没监听，此时拉客户端一样连不上。
+            if (!ServerService.PortListening(Server.MainPort))
+            {
+                L($">>> 端口 {Server.MainPort} 尚未监听，等待服务端就绪（最多 30 秒）...", LWarning);
+                await Task.Run(() => Server.WaitUntilReady(
+                    Math.Min(Server.ReadyTimeoutMs, 30_000), m => L(m, LWarning))).ConfigureAwait(false);
+            }
+
             var extra = LaunchGameClient();
             RefreshStatus(force: true);
             return new { started = false, reused = true, game = extra };
         }
 
-        L(">>> 正在启动 start-server.bat...", LInfo);
+        L(">>> 正在启动服务端（管理器直启 DfoServer.exe，bat 仅兜底）...", LInfo);
         ModRuntime.ApplyEnv();   // 有 MOD 运行方案时注入 PVF_ARCHIVE_PATH
         Server.Start(Paths.ServerRoot);
+        L(">>> 启动方式: " + (Server.LaunchMode == "direct" ? "直启 DfoServer.exe" : "start-server.bat（兜底）"), LInfo);
 
         _ = Task.Run(async () =>
         {
-            await Task.Delay(10000).ConfigureAwait(false);
+            await Task.Delay(1500).ConfigureAwait(false);
             try { Server.HideConsoleWindow(); } catch { }
         });
 
-        var started = await Task.Run(async () =>
-        {
-            await Task.Delay(5000).ConfigureAwait(false);
-            return Server.IsRunning;
-        }).ConfigureAwait(false);
+        // v2.30 冷启动修复：不再"固定等 5 秒就算成功"。
+        //   冷启动时 PVF / 装备目录全量加载实测约 19 秒（见 server.log：起 → 监听 7001 的间隔），
+        //   旧逻辑 5 秒就拉起客户端 → 客户端连 7001 被拒 → 首次启动必定失败，第二次才成功。
+        //   现在改成和 启动本地游戏.bat 同一判据：等端口真正 LISTENING 再拉客户端。
+        var sw = Stopwatch.StartNew();
+        var ready = await Task.Run(() => Server.WaitUntilReady(Server.ReadyTimeoutMs, m => L(m, LWarning)))
+                               .ConfigureAwait(false);
+        sw.Stop();
+        var waited = (long)sw.Elapsed.TotalSeconds;
 
-        if (started)
+        var alive = Server.IsBatRunning || ServerService.IsDfoServerRunning(Paths.DistDir);
+        if (!ready && !alive)
         {
-            L(">>> 服务端进程存活，正在启动游戏...", LSuccess);
+            // 进程已经没了 → 不要再去拉客户端（那样玩家只会看到一个连不上的游戏，还查不到原因）
+            L($">>> 服务端启动失败（等待 {waited}s 后进程已退出），未启动游戏客户端。", LError);
+            var tail = Server.DiagnosticTail(10);
+            if (!string.IsNullOrEmpty(tail))
+            {
+                L("    服务端日志末尾（server-stderr.log / server.log）：", LError);
+                L("      " + tail, LError);
+            }
+            L("    可尝试：①【更新AUM】重装一次服务端；② 确认已装 .NET 10 运行时；", LWarning);
+            L("    ③ 把游戏目录加入杀软白名单；④ 用 AUM_SERVER_LAUNCH=bat 强制走 bat 对照排查。", LWarning);
+            RefreshStatus(force: true);
+            return new { started = false, ready = false, waitedMs = sw.ElapsedMilliseconds, launchMode = Server.LaunchMode, error = "server exited before ready" };
+        }
+
+        if (ready)
+        {
+            L($">>> 服务端已就绪（端口 {Server.MainPort} 监听中，耗时 {waited}s），正在启动游戏...", LSuccess);
             _ = Task.Run(async () =>
             {
-                await Task.Delay(15000).ConfigureAwait(false);
+                await Task.Delay(3000).ConfigureAwait(false);
                 try { ServerService.HideDfoServerWindow(); } catch { }
             });
         }
         else
-            L(">>> 警告: 服务端可能未成功启动", LWarning);
+        {
+            L($">>> 警告: 等待 {waited}s 后端口 {Server.MainPort} 仍未监听，仍尝试启动游戏（可能连不上）", LWarning);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(3000).ConfigureAwait(false);
+                try { ServerService.HideDfoServerWindow(); } catch { }
+            });
+        }
+
+        // 顺序铁律：服务端就绪之后才允许拉客户端（v2.30 之前的 bug 就是反过来抢跑）
+        if (ready)
+        {
+            // 端口刚监听，给服务端 1 秒把 accept 循环彻底铺开（对齐 启动本地游戏.bat 的"就绪后再等 3 秒"）
+            await Task.Delay(1000).ConfigureAwait(false);
+        }
 
         var launched = LaunchGameClient();
         RefreshStatus(force: true);
-        return new { started, game = launched };
+        return new { started = ready || alive, ready, waitedMs = sw.ElapsedMilliseconds, launchMode = Server.LaunchMode, game = launched };
     }
 
-    /// <summary>启动游戏客户端（旧 Play 后半段：本地游戏S4.bat → 单机游戏启动.bat）。</summary>
+    /// <summary>
+    /// 启动游戏客户端（v2.30：直启 DNF.exe，bat 只做兜底）。
+    /// 返回值：direct / local / single / none（local|single 表示回退到了 bat）。
+    /// </summary>
     private string LaunchGameClient()
     {
-        if (File.Exists(Paths.LocalGameBat))
+        var cli = new ClientService();
+        var ok = cli.Start(Paths.Gr, Paths.Ad);
+
+        if (ok && cli.LaunchMode == "direct")
         {
-            try
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = Paths.LocalGameBat,
-                    WorkingDirectory = Path.GetDirectoryName(Paths.LocalGameBat),
-                    UseShellExecute = true
-                });
-                L(">>> 已打开本地游戏S4.bat", LSuccess);
-                return "local";
-            }
-            catch { }
+            L(">>> 已直启游戏客户端: " + cli.ClientExe + "（PID " + cli.LastPid + "，参数来源: " + cli.ArgsSource + "）", LSuccess);
+            L("    启动参数: " + cli.LaunchArgs, LSecondary);
+            return "direct";
         }
 
-        if (File.Exists(Paths.SingleGameBat))
+        if (ok)
         {
-            try
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = Paths.SingleGameBat,
-                    WorkingDirectory = Paths.Ad,
-                    UseShellExecute = true
-                });
-                L(">>> 已打开单机游戏启动.bat", LSuccess);
-                return "single";
-            }
-            catch { }
+            L(cli.LaunchMode == "local"
+                ? ">>> 直启不可用，已回退打开 本地游戏S4.bat"
+                : ">>> 直启不可用，已回退打开 单机游戏启动.bat", LSuccess);
+            return cli.LaunchMode;
         }
 
-        L(">>> 本地游戏S4.bat / 单机游戏启动.bat 未找到!", LError);
+        L(">>> 未找到 DNF.exe，也没有可用的 本地游戏S4.bat / 单机游戏启动.bat，无法启动客户端!", LError);
         return "none";
     }
 
@@ -688,18 +710,23 @@ internal sealed class AppController
 
             _ = Task.Run(async () =>
             {
-                await Task.Delay(10000).ConfigureAwait(false);
+                await Task.Delay(1500).ConfigureAwait(false);
                 try { Server.HideConsoleWindow(); } catch { }
             });
             _ = Task.Run(async () =>
             {
-                await Task.Delay(10000).ConfigureAwait(false);
+                await Task.Delay(3000).ConfigureAwait(false);
                 try { ServerService.HideDfoServerWindow(); } catch { }
             });
 
-            await Task.Delay(600).ConfigureAwait(false);
+            // v2.30: 与【开始游戏】同一判据 —— 等端口真的监听，别让客户端抢跑
+            var ready = await Task.Run(() => Server.WaitUntilReady(Server.ReadyTimeoutMs, m => L(m, LWarning)))
+                                   .ConfigureAwait(false);
+            L(ready ? $">>> 服务端已就绪（端口 {Server.MainPort} 监听中）" : $">>> 警告: 端口 {Server.MainPort} 仍未监听",
+                ready ? LSuccess : LWarning);
+
             RefreshStatus(force: true);
-            return new { restarted = true, started = true, reused = false, wasRunning = false };
+            return new { restarted = true, started = ready || ServerAlive(), ready, reused = false, wasRunning = false };
         }
 
         L(">>> 点击了重启服务端", LInfo);
@@ -711,18 +738,23 @@ internal sealed class AppController
 
         _ = Task.Run(async () =>
         {
-            await Task.Delay(10000).ConfigureAwait(false);
+            await Task.Delay(1500).ConfigureAwait(false);
             try { Server.HideConsoleWindow(); } catch { }
         });
         _ = Task.Run(async () =>
         {
-            await Task.Delay(10000).ConfigureAwait(false);
+            await Task.Delay(3000).ConfigureAwait(false);
             try { ServerService.HideDfoServerWindow(); } catch { }
         });
 
-        await Task.Delay(600).ConfigureAwait(false);
+        // v2.30: 重启同样等端口就绪，避免"重启后马上点开始游戏"连不上
+        var readyAfterRestart = await Task.Run(() => Server.WaitUntilReady(Server.ReadyTimeoutMs, m => L(m, LWarning)))
+                                            .ConfigureAwait(false);
+        L(readyAfterRestart ? $">>> 服务端已就绪（端口 {Server.MainPort} 监听中）" : $">>> 警告: 端口 {Server.MainPort} 仍未监听",
+            readyAfterRestart ? LSuccess : LWarning);
+
         RefreshStatus(force: true);
-        return new { restarted = true, started = true, reused = false, wasRunning = true };
+        return new { restarted = true, started = readyAfterRestart || ServerAlive(), ready = readyAfterRestart, reused = false, wasRunning = true };
     }
 
     // ================================================================

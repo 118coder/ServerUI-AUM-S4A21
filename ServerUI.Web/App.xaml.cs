@@ -199,6 +199,26 @@ public sealed partial class App : Application
             return;
         }
 
+        // ---- 服务端启动链路验证（仅沙箱：exe 目录须有 launchtest.marker）----
+        if (args.Length > 0 && args[0] == "--launchtest")
+        {
+            int code;
+            try { code = LaunchProbe.Run(); }
+            catch (Exception ex) { Console.WriteLine("{\"ok\":false,\"error\":\"" + ex.Message + "\"}"); code = 3; }
+            Shutdown(code);
+            return;
+        }
+
+        // ---- 真实目录冷启动体检（需 AUM_COLD_TEST=1，会真的启停服务端）----
+        if (args.Length > 0 && args[0] == "--coldtest")
+        {
+            int code;
+            try { code = ColdProbe.Run(); }
+            catch (Exception ex) { Console.WriteLine("{\"ok\":false,\"error\":\"" + ex.Message + "\"}"); code = 3; }
+            Shutdown(code);
+            return;
+        }
+
         // ---- 多开路径验证（仅沙箱：exe 目录须有 playtest.marker）----
         if (args.Length > 0 && args[0] == "--playtest")
         {
